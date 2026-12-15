@@ -24,10 +24,24 @@ except ImportError:  # старый gasu.py в кэше Cloud
 
 API_URL = "https://api.elsevier.com/content/search/scopus"
 SEARCH_FIELDS = (
-    "dc:identifier,dc:title,dc:creator,prism:coverDate,prism:publicationName,"
+    "dc:identifier,eid,dc:title,dc:creator,prism:coverDate,prism:publicationName,"
     "prism:doi,prism:volume,prism:issueIdentifier,prism:pageRange,"
     "prism:issn,prism:eIssn,author,affiliation,citedby-count"
 )
+
+
+def scopus_id_from_entry(entry: dict) -> str:
+    return (entry.get("dc:identifier") or "").replace("SCOPUS_ID:", "").strip()
+
+
+def eid_from_entry(entry: dict) -> str:
+    """EID статьи. Без институциональной подписки Scopus отдаёт урезанный набор
+    полей, где eid может не быть, но он однозначно строится из Scopus ID."""
+    eid = (entry.get("eid") or "").strip()
+    if eid:
+        return eid
+    scopus_id = scopus_id_from_entry(entry)
+    return f"2-s2.0-{scopus_id}" if scopus_id.isdigit() else ""
 
 
 def scopus_get(headers: dict, params: dict) -> requests.Response:
@@ -96,8 +110,8 @@ def fetch_scopus_data(query: str, api_key: str, max_results: int | None) -> list
                     "issue": (entry.get("prism:issueIdentifier") or "").strip(),
                     "pages": (entry.get("prism:pageRange") or "").strip(),
                     "doi": (entry.get("prism:doi") or "").strip(),
-                    "scopus_id": (entry.get("dc:identifier") or "").replace("SCOPUS_ID:", ""),
-                    "eid": (entry.get("eid") or "").strip(),
+                    "scopus_id": scopus_id_from_entry(entry),
+                    "eid": eid_from_entry(entry),
                     "authors": parse_authors(entry),
                     "author_count": parse_author_count(entry),
                     "affiliation": format_affiliations(entry),

@@ -479,6 +479,10 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
         watched_records = [rec for _, rec in watch]
         mine_all = [*mine, *watched_records]  # сданные вами статьи — ваши
 
+        missing = [rec for rec in [*mine_all, *gasu] if not rec.get("eid")]
+        if missing:
+            raise RuntimeError(f"У {len(missing)} статей из Scopus нет EID и Scopus ID — нечего сохранить")
+
         attach_quartiles([*mine_all, *gasu])
         eids = sorted({rec["eid"] for rec in [*mine_all, *gasu] if rec.get("eid")})
         existing = db.existing_papers(eids)

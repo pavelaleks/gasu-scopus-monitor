@@ -252,3 +252,36 @@ class RunTests(unittest.TestCase):
         self.tg.sent.clear()
         self._run()
         self.assertEqual(self.tg.sent, [])
+
+
+class ScopusClientTests(unittest.TestCase):
+    def test_eid_is_built_from_scopus_id_when_missing(self):
+        import scopus_client
+
+        self.assertEqual(scopus_client.eid_from_entry({"dc:identifier": "SCOPUS_ID:85212345678"}), "2-s2.0-85212345678")
+        self.assertEqual(scopus_client.eid_from_entry({"eid": "2-s2.0-1", "dc:identifier": "SCOPUS_ID:9"}), "2-s2.0-1")
+        self.assertEqual(scopus_client.eid_from_entry({}), "")
+
+    def test_fetch_keeps_eid_in_restricted_field_mode(self):
+        import scopus_client
+
+        class Resp:
+            def __init__(self, code, payload=None):
+                self.status_code, self._payload, self.text = code, payload, ""
+
+            def json(self):
+                return self._payload
+
+        page = {"search-results": {"opensearch:totalResults": "1", "entry": [
+            {"dc:identifier": "SCOPUS_ID:85000000001", "dc:title": "T", "prism:coverDate": "2026-01-01"}
+        ]}}
+        calls = []
+
+        def fake_get(headers, params):
+            calls.append(dict(params))
+            return Resp(403) if params.get("view") == "COMPLETE" else Resp(200, page)
+
+        with patch.object(scopus_client, "scopus_get", side_effect=fake_get):
+            records = scopus_client.fetch_scopus_data("AU-ID(1)", "key", None)
+        self.assertEqual(records[0]["eid"], "2-s2.0-85000000001")
+        self.assertIn("eid", calls[-1]["field"])

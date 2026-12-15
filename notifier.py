@@ -15,7 +15,13 @@
   MY_SCOPUS_ID, MY_ORCID,
   GASU_NOTIFY = digest (одна сводка, по умолчанию) | each | off,
   GASU_YEARS_BACK = 1 (текущий год и столько лет назад),
-  REPORT_ALWAYS = 1 — прислать итог, даже если нового нет (ручной /check).
+  REPORT_ALWAYS = 1 — прислать итог, даже если нового нет (ручной /check),
+  TASK = check (по умолчанию) | list | gasu, TASK_ARGS — период: «», «2025», «2021-2026».
+
+Задачи бота:
+  list — ваши статьи за период: Word по ГОСТ, Word по APA, Excel;
+  gasu — сводка по статьям ГАГУ за период: текст и Excel.
+Ежедневная проверка ещё и сообщает о новых цитированиях ваших статей.
 """
 
 from __future__ import annotations
@@ -31,9 +37,9 @@ from datetime import date, datetime, timezone
 
 import requests
 
-from gasu import build_query, normalize_orcid, quoted, record_has_gasu
+from gasu import GASU_FOUNDED_YEAR, build_query, normalize_orcid, quoted, record_has_gasu
 from report import author_display_name
-from scopus_client import fetch_scopus_data
+from scopus_client import enrich_record_authors, fetch_scopus_data
 
 TELEGRAM_API = "https://api.telegram.org"
 MAX_TELEGRAM_TEXT = 4000
@@ -178,6 +184,7 @@ class Plan:
     update_rows: list[dict] = field(default_factory=list)
     notify_mine: list[dict] = field(default_factory=list)
     notify_gasu: list[dict] = field(default_factory=list)
+    citations: list[tuple[dict, int, int]] = field(default_factory=list)  # статья, было, стало
 
 
 def plan_changes(
@@ -213,6 +220,15 @@ def plan_changes(
             plan.new_rows.append(row)
             continue
         plan.update_rows.append(row)
+        old_cited, new_cited = old.get("cited_by"), row.get("cited_by")
+        if (
+            is_mine
+            and not bootstrap
+            and isinstance(old_cited, int)
+            and isinstance(new_cited, int)
+            and new_cited > old_cited
+        ):
+            plan.citations.append((rec, old_cited, new_cited))
         # Статья уже была как «ГАГУ», а теперь нашлась и в вашем профиле.
         if is_mine and not old.get("is_mine") and not bootstrap:
             plan.notify_mine.append(rec)
@@ -298,6 +314,93 @@ def gasu_digest(records: list[dict]) -> str:
     return text
 
 
+def citations_message(items: list[tuple[dict, int, int]]) -> str:
+    total_new = sum(new - old for _, old, new in items)
+    lines = [f"📈 <b>Новые цитирования ваших статей: +{total_new}</b>", ""]
+    for rec, old, new in sorted(items, key=lambda item: item[1] - item[2]):
+        lines.append(
+            f'• <a href="{esc(scopus_link(rec))}">{esc(rec.get("title"))}</a> '
+            f"({esc(rec.get('year'))}): {old} → <b>{new}</b> (+{new - old})"
+        )
+    text = "\n".join(lines)
+    if len(text) > MAX_TELEGRAM_TEXT:
+        text = text[: MAX_TELEGRAM_TEXT - 1].rsplit("\n", 1)[0] + "\n…"
+    return text
+
+
+_PERIOD_RE = re.compile(r"^\s*(\d{4})\s*(?:[-–—]|\.\.)\s*(\d{4})\s*$")
+
+
+def parse_period(text: str, today: date) -> tuple[int, int] | None:
+    """«» → None (все годы); «2025» → (2025, 2025); «2021-2026» → (2021, 2026)."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    if re.fullmatch(r"\d{4}", text):
+        year = int(text)
+        span = (year, year)
+    else:
+        match = _PERIOD_RE.match(text)
+        if not match:
+            raise ValueError(f"Не понял период «{text}». Пример: 2025 или 2021-2026")
+        span = tuple(sorted((int(match.group(1)), int(match.group(2)))))
+    if span[0] < GASU_FOUNDED_YEAR or span[1] > today.year + 1:
+        raise ValueError(f"Период должен быть в пределах {GASU_FOUNDED_YEAR}–{today.year + 1}")
+    return span
+
+
+def period_label(span: tuple[int, int] | None) -> str:
+    if span is None:
+        return "за все годы"
+    if span[0] == span[1]:
+        return f"за {span[0]} год"
+    return f"за {span[0]}–{span[1]} годы"
+
+
+def period_suffix(span: tuple[int, int] | None) -> str:
+    if span is None:
+        return "vse_gody"
+    return str(span[0]) if span[0] == span[1] else f"{span[0]}-{span[1]}"
+
+
+def with_period(query: str, span: tuple[int, int] | None) -> str:
+    if span is None:
+        return query
+    return f"({query}) AND PUBYEAR > {span[0] - 1} AND PUBYEAR < {span[1] + 1}"
+
+
+def gasu_summary(records: list[dict], span: tuple[int, int] | None) -> str:
+    from report import author_stats, build_report, ru_publications
+    from scimago import quartile_share_rows
+
+    report = build_report(records)
+    lines = [f"🏛 <b>Статьи ГАГУ в Scopus {period_label(span)}: {ru_publications(len(records))}</b>", ""]
+    if len(report.year_rows) > 1:
+        lines.append("<b>По годам:</b> " + ", ".join(f"{year} — {count}" for year, count in sorted(report.counts.items())))
+        lines.append("")
+    quartiles = [row for row in quartile_share_rows(records) if row["Публикаций"]]
+    if quartiles:
+        lines.append("<b>Квартили SCImago:</b> " + ", ".join(
+            f"{row['Квартиль']} — {row['Публикаций']} ({row['Доля']})" for row in quartiles
+        ))
+        lines.append("")
+    authors = author_stats(records, only_gasu=True, limit=10)
+    if authors:
+        lines.append("<b>Самые активные авторы:</b>")
+        for index, row in enumerate(authors, start=1):
+            q12 = row["Q1"] + row["Q2"]
+            lines.append(f"{index}. {esc(row['Автор'])} — {row['Публикаций']}" + (f" (Q1–Q2: {q12})" if q12 else ""))
+        lines.append("")
+    if report.top_journals:
+        lines.append("<b>Чаще всего публикуются в:</b>")
+        for name, count in report.top_journals[:5]:
+            lines.append(f"• {esc(name)} — {count}")
+    text = "\n".join(lines).rstrip()
+    if len(text) > MAX_TELEGRAM_TEXT:
+        text = text[: MAX_TELEGRAM_TEXT - 1].rsplit("\n", 1)[0] + "\n…"
+    return text
+
+
 def check_report(
     *,
     mine_total: int,
@@ -307,12 +410,16 @@ def check_report(
     watch_matched: int,
     watch_open: int,
     nothing_new: bool,
+    new_citations: int = 0,
 ) -> str:
     """Итог ручной проверки (/check): чтобы после команды не было тишины."""
     head = "✅ <b>Проверка завершена: новых статей нет</b>" if nothing_new else "✅ <b>Проверка завершена</b>"
     lines = [head, ""]
     if not nothing_new:
-        lines.append(f"Новых ваших: {new_mine}, ГАГУ: {new_gasu}, из списка ожидания: {watch_matched}")
+        lines.append(
+            f"Новых ваших: {new_mine}, ГАГУ: {new_gasu}, из списка ожидания: {watch_matched}, "
+            f"новых цитирований: {new_citations}"
+        )
     lines.append(f"Ваших статей в Scopus: {mine_total}")
     lines.append(f"Статей ГАГУ за текущий и прошлый год: {gasu_total}")
     if watch_open:
@@ -380,7 +487,7 @@ class Supabase:
             rows = self.select(
                 "scopus_papers",
                 {
-                    "select": "eid,is_mine,is_gasu,bonus_status",
+                    "select": "eid,is_mine,is_gasu,bonus_status,cited_by",
                     "eid": "in.(" + ",".join(f'"{eid}"' for eid in chunk) + ")",
                 },
             )
@@ -407,6 +514,17 @@ class Telegram:
             if response.status_code != 200:
                 print(f"Telegram error {response.status_code}: {response.text[:300]}", file=sys.stderr)
 
+    def send_document(self, filename: str, data: bytes, caption: str = "") -> None:
+        for chat_id in self.chat_ids:
+            response = requests.post(
+                f"{TELEGRAM_API}/bot{self.token}/sendDocument",
+                data={"chat_id": chat_id, "caption": caption[:1000], "parse_mode": "HTML"},
+                files={"document": (filename, data)},
+                timeout=60,
+            )
+            if response.status_code != 200:
+                print(f"Telegram error {response.status_code}: {response.text[:300]}", file=sys.stderr)
+
 
 # ---------------------------------------------------------------- запуск
 
@@ -423,6 +541,8 @@ class Config:
     gasu_notify: str = "digest"
     gasu_years_back: int = 1
     report_always: bool = False
+    task: str = "check"
+    task_args: str = ""
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -444,6 +564,8 @@ class Config:
             gasu_notify=(os.getenv("GASU_NOTIFY") or "digest").strip().lower(),
             gasu_years_back=int(os.getenv("GASU_YEARS_BACK") or 1),
             report_always=(os.getenv("REPORT_ALWAYS") or "").strip().lower() in {"1", "true", "yes"},
+            task=(os.getenv("TASK") or "check").strip().lower(),
+            task_args=(os.getenv("TASK_ARGS") or "").strip(),
         )
 
 
@@ -539,6 +661,9 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
                 continue
             tg.send(paper_message(record, "🎉 <b>Новая ваша статья в Scopus</b>"), bonus_keyboard(record["eid"]))
 
+        if plan.citations:
+            tg.send(citations_message(plan.citations))
+
         if plan.notify_gasu and cfg.gasu_notify == "each":
             for record in plan.notify_gasu:
                 tg.send(paper_message(record, "🏛 Новая статья ГАГУ в Scopus"))
@@ -555,13 +680,14 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
                 "Команды: /bonus — статьи без поданной премии, /add DOI — добавить сданную статью, /help."
             )
 
-        nothing_new = not (plan.notify_mine or plan.notify_gasu or watch)
+        nothing_new = not (plan.notify_mine or plan.notify_gasu or watch or plan.citations)
         if cfg.report_always and not bootstrap:
             tg.send(check_report(
                 mine_total=len({r["eid"] for r in mine_all}),
                 gasu_total=len(gasu),
                 new_mine=len(plan.notify_mine),
                 new_gasu=len(plan.notify_gasu),
+                new_citations=sum(new - old for _, old, new in plan.citations),
                 watch_matched=len(watch),
                 watch_open=len(open_items) - len(watch),
                 nothing_new=nothing_new,
@@ -575,6 +701,7 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
             "new_mine": len(plan.notify_mine),
             "new_gasu": len(plan.notify_gasu),
             "watch_matched": len(watch),
+            "new_citations": sum(new - old for _, old, new in plan.citations),
         }
         db.update("scopus_runs", {"id": f"eq.{run_row['id']}"}, summary)
         print(json.dumps(summary, ensure_ascii=False))
@@ -590,12 +717,109 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
         raise
 
 
+def prepare_records(records: list[dict], scopus_key: str) -> None:
+    """Полные списки авторов, квартили и области знаний — как в приложении."""
+    try:
+        enrich_record_authors(records, scopus_key)
+    except Exception as exc:
+        print(f"Author enrichment failed: {exc}", file=sys.stderr)
+    attach_quartiles(records)
+    try:
+        from subjects import attach_subject_areas
+
+        attach_subject_areas(records, scopus_key)
+    except Exception as exc:
+        print(f"Subject areas failed: {exc}", file=sys.stderr)
+
+
+def run_list(cfg: Config, *, today: date | None = None) -> int:
+    """/list [период]: ваши статьи — Word по ГОСТ, Word по APA и Excel."""
+    from exports import build_docx, build_xlsx, sort_records_for_bibliography
+
+    today = today or date.today()
+    tg = Telegram(cfg.telegram_token, cfg.telegram_chats)
+    try:
+        span = parse_period(cfg.task_args, today)
+    except ValueError as exc:
+        tg.send(f"⚠️ {esc(exc)}")
+        return 0
+    query = mine_query(cfg.my_scopus_id, cfg.my_orcid)
+    records = fetch_scopus_data(with_period(query, span), cfg.scopus_key, None) if query else []
+    if not records:
+        tg.send(f"В Scopus нет ваших статей {period_label(span)}.")
+        return 0
+    prepare_records(records, cfg.scopus_key)
+    records = sort_records_for_bibliography(records)
+
+    bonus = {}
+    try:
+        db = Supabase(cfg.supabase_url, cfg.supabase_key)
+        existing = db.existing_papers([r["eid"] for r in records])
+        bonus = {eid: row.get("bonus_status") or "none" for eid, row in existing.items()}
+    except Exception as exc:
+        print(f"Bonus statuses unavailable: {exc}", file=sys.stderr)
+
+    suffix = period_suffix(span)
+    title = f"Список публикаций в Scopus {period_label(span)}"
+    tg.send(f"📚 <b>Ваши статьи в Scopus {period_label(span)}: {len(records)}</b>\nВысылаю ГОСТ, APA и Excel.")
+    tg.send_document(f"spisok_GOST_{suffix}.docx", build_docx(records, "ГОСТ 7.0.5", title).getvalue(), "ГОСТ 7.0.5")
+    tg.send_document(f"spisok_APA_{suffix}.docx", build_docx(records, "APA", title).getvalue(), "APA 7th")
+    xlsx = build_xlsx(
+        records,
+        extra_columns={
+            "Цитирований": [r.get("cited_by_count") if r.get("cited_by_count") is not None else "" for r in records],
+            "Scopus": [scopus_link(r) for r in records],
+            "Премия": [BONUS_LABELS.get(bonus.get(r["eid"], "none"), "") for r in records],
+        },
+    )
+    tg.send_document(f"spisok_Scopus_{suffix}.xlsx", xlsx.getvalue(), "Таблица: квартили, DOI, цитирования, премия")
+    return len(records)
+
+
+def run_gasu(cfg: Config, *, today: date | None = None) -> int:
+    """/gasu [период]: сводка по статьям ГАГУ и Excel."""
+    from exports import build_xlsx, sort_records_for_bibliography
+
+    today = today or date.today()
+    tg = Telegram(cfg.telegram_token, cfg.telegram_chats)
+    try:
+        span = parse_period(cfg.task_args, today) or (today.year, today.year)
+    except ValueError as exc:
+        tg.send(f"⚠️ {esc(exc)}")
+        return 0
+    date_filter = {"mode": "range", "year_start": span[0], "year_end": span[1]}
+    records = fetch_scopus_data(build_query("Мониторинг ГАГУ", "", "", date_filter, False), cfg.scopus_key, None)
+    if not records:
+        tg.send(f"В Scopus нет статей ГАГУ {period_label(span)}.")
+        return 0
+    prepare_records(records, cfg.scopus_key)
+    records = sort_records_for_bibliography(records)
+    tg.send(gasu_summary(records, span))
+    xlsx = build_xlsx(
+        records,
+        university=True,
+        extra_columns={"Scopus": [scopus_link(r) for r in records]},
+    )
+    tg.send_document(f"GAGU_Scopus_{period_suffix(span)}.xlsx", xlsx.getvalue(), "Статьи, авторы, квартили, журналы")
+    return len(records)
+
+
+TASKS = {"check": run, "list": run_list, "gasu": run_gasu}
+
+
 def main() -> None:
     cfg = Config.from_env()
+    task = TASKS.get(cfg.task)
+    if task is None:
+        raise SystemExit(f"Неизвестная задача: {cfg.task}")
     try:
-        run(cfg)
-    except Exception:
+        task(cfg)
+    except Exception as exc:
         traceback.print_exc()
+        if cfg.task != "check":  # check сам сообщает об ошибке
+            Telegram(cfg.telegram_token, cfg.telegram_chats).send(
+                f"⚠️ Не получилось выполнить /{cfg.task}:\n<code>{esc(f'{type(exc).__name__}: {exc}'[:800])}</code>"
+            )
         sys.exit(1)
 
 

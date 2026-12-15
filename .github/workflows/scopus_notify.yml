@@ -14,12 +14,21 @@ on:
         description: "Прислать итог в Telegram, даже если новых статей нет"
         type: boolean
         default: false
+      task:
+        description: "check — проверка; list — мои статьи (ГОСТ, APA, Excel); gasu — сводка ГАГУ"
+        type: choice
+        options: [check, list, gasu]
+        default: check
+      args:
+        description: "Период для list/gasu: пусто, 2025 или 2021-2026"
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: scopus-notify
+  group: scopus-${{ inputs.task || 'check' }}
   cancel-in-progress: false
 
 jobs:
@@ -37,7 +46,7 @@ jobs:
           cache: pip
 
       - name: Install dependencies
-        run: pip install requests pandas pyarrow
+        run: pip install requests pandas pyarrow python-docx xlsxwriter
 
       - name: Check Scopus
         env:
@@ -51,4 +60,6 @@ jobs:
           GASU_NOTIFY: ${{ vars.GASU_NOTIFY || 'digest' }}
           GASU_YEARS_BACK: ${{ vars.GASU_YEARS_BACK || '1' }}
           REPORT_ALWAYS: ${{ inputs.report && '1' || '' }}
+          TASK: ${{ inputs.task || 'check' }}
+          TASK_ARGS: ${{ inputs.args }}
         run: python notifier.py

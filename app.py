@@ -1,15 +1,12 @@
 import os
 import subprocess
-import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
-from io import BytesIO
 from pathlib import Path
 
 import pandas as pd
 import requests
 import streamlit as st
-from docx import Document
 
 from auth import cookie_manager, logout, require_login
 import gasu as _gasu
@@ -25,13 +22,11 @@ from gasu import (
     first_initial,
     gasu_affiliation_clause,
     gasu_author_affil_clause,
-    needs_author_enrichment,
     normalize_orcid,
     orcid_id_query,
     parse_author_query,
     parse_author_retrieval,
     parse_author_search_profile,
-    parse_authors,
     pick_scopus_authid,
     profile_display_name,
     more_scopus_pages,
@@ -40,7 +35,6 @@ from gasu import (
     authid_on_every_paper,
     seed_profile_from_authors,
     quoted,
-    record_sort_key,
     truncated_author_paper_count,
 )
 
@@ -79,10 +73,21 @@ except ImportError:
     def supplement_rsf_with_profiles(candidates, profiles, counts):
         return list(candidates or []), 0
 from rsf import record_in_rsf_window, rsf_window
-from scopus_client import fetch_scopus_data, scopus_get as _scopus_get
+from scopus_client import (
+    enrich_record_authors,
+    fetch_scopus_data,
+    scopus_get as _scopus_get,
+)
+from exports import (
+    build_docx,
+    build_xlsx,
+    format_apa,
+    format_gost,
+    records_to_dataframe,
+    sort_records_for_bibliography,
+)
 from scimago import (
     attach_scimago,
-    format_quartile_cell,
     format_ru_date,
     load_meta,
     lookup_built_on,
@@ -175,87 +180,6 @@ def save_api_key(value: str) -> None:
         lines.append(key_line)
     ENV_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
     os.environ["SCOPUS_API_KEY"] = value
-
-
-def normalize_initials(text: str) -> str:
-    cleaned = (text or "").replace(".", "").replace("-", " ").strip()
-    if not cleaned:
-        return ""
-    parts = [p for p in cleaned.split() if p]
-    return "".join(f"{p[0].upper()}." for p in parts)
-
-
-def initials_from_given(given: str) -> str:
-    return normalize_initials(given)
-
-
-def format_authors_gost(authors: list[dict]) -> str:
-    formatted = []
-    for author in authors:
-        surname = author.get("surname", "").strip()
-        given = author.get("given", "").strip()
-        initials = initials_from_given(given) or normalize_initials(author.get("initials", ""))
-        if surname and initials:
-            formatted.append(f"{surname} {initials}")
-        elif surname:
-            formatted.append(surname)
-    return ", ".join(formatted)
-
-
-def format_authors_apa(authors: list[dict]) -> str:
-    formatted = []
-    for author in authors:
-        surname = author.get("surname", "").strip()
-        given = author.get("given", "").strip()
-        initials = initials_from_given(given) or normalize_initials(author.get("initials", ""))
-        if surname and initials:
-            formatted.append(f"{surname}, {initials}")
-        elif surname:
-            formatted.append(surname)
-    if not formatted:
-        return ""
-    if len(formatted) == 1:
-        return formatted[0]
-    return ", ".join(formatted[:-1]) + f", & {formatted[-1]}"
-
-
-def format_gost(record: dict) -> str:
-    parts = []
-    authors = format_authors_gost(record["authors"])
-    if authors:
-        parts.append(authors)
-    if record["title"]:
-        parts.append(record["title"])
-    main = " ".join(parts).strip()
-    journal_part = f"// {record['journal']}" if record["journal"] else ""
-    year_part = f"{record['year']}" if record["year"] else ""
-    volume_part = f"Т. {record['volume']}" if record["volume"] else ""
-    issue_part = f"№ {record['issue']}" if record["issue"] else ""
-    pages_part = f"С. {record['pages']}" if record["pages"] else ""
-    tail = ". ".join([p for p in [journal_part, year_part, volume_part, issue_part, pages_part] if p])
-    if tail:
-        return f"{main} {tail}."
-    return f"{main}."
-
-
-def format_apa(record: dict) -> str:
-    authors = format_authors_apa(record["authors"])
-    year_part = f"({record['year']})." if record["year"] else "(n.d.)."
-    title_part = f"{record['title']}." if record["title"] else ""
-    journal_part = record["journal"] or ""
-    volume_issue = ""
-    if record["volume"] and record["issue"]:
-        volume_issue = f"{record['volume']}({record['issue']})"
-    elif record["volume"]:
-        volume_issue = record["volume"]
-    pages_part = record["pages"]
-    doi = record["doi"]
-    doi_part = f"https://doi.org/{doi}" if doi else ""
-    tail = ", ".join([p for p in [journal_part, volume_issue, pages_part] if p])
-    if tail:
-        tail = f"{tail}."
-    parts = [p for p in [authors, year_part, title_part, tail, doi_part] if p]
-    return " ".join(parts).strip()
 
 
 def make_date_filter(mode: str, start_year: int | None, end_year: int | None) -> dict | None:
@@ -547,119 +471,6 @@ def resolve_scopus_authid(surname: str, initials: str, given: str, api_key: str)
     return (resolve_author_profile(surname, initials, given, api_key).get("authid") or "").strip()
 
 
-def _abstract_get(url: str, headers: dict, params: dict | None) -> tuple[list[dict], int]:
-    last_status = 0
-    for attempt in range(3):
-        try:
-            response = requests.get(url, headers=headers, params=params or None, timeout=45)
-        except requests.RequestException:
-            time.sleep(1.5 * (attempt + 1))
-            continue
-        last_status = response.status_code
-        if response.status_code == 429:
-            time.sleep(2 * (attempt + 1))
-            continue
-        if response.status_code != 200:
-            return [], last_status
-        try:
-            authors = parse_authors(response.json())
-        except Exception:
-            return [], last_status
-        return authors, last_status
-    return [], last_status
-
-
-def fetch_paper_authors(record: dict, api_key: str) -> tuple[list[dict], int]:
-    """Abstract Retrieval: полный список авторов, если ключ открывает этот API."""
-    headers = {"X-ELS-APIKey": api_key, "Accept": "application/json"}
-    last_status = 0
-    for url in paper_abstract_urls(record):
-        authors, last_status = _abstract_get(url, headers, None)
-        if authors:
-            return authors, last_status
-        if last_status in {401, 403}:
-            return [], last_status
-        if last_status == 200:
-            authors, full_status = _abstract_get(url, headers, {"view": "FULL"})
-            if full_status:
-                last_status = full_status
-            if authors:
-                return authors, last_status
-    return [], last_status
-
-
-def fetch_crossref_authors(doi: str) -> list[dict]:
-    """Crossref по DOI: полный список авторов без ключа Elsevier."""
-    url = crossref_work_url(doi)
-    if not url:
-        return []
-    headers = {
-        "Accept": "application/json",
-        "User-Agent": (
-            f"gasu-scopus-monitor/{APP_VERSION} "
-            "(https://github.com/pavelaleks/gasu-scopus-monitor; "
-            "mailto:pavelaleks@users.noreply.github.com)"
-        ),
-    }
-    try:
-        response = requests.get(url, headers=headers, timeout=20)
-    except requests.RequestException:
-        return []
-    if response.status_code != 200:
-        return []
-    try:
-        return parse_crossref_authors(response.json())
-    except Exception:
-        return []
-
-
-def enrich_record_authors(records: list[dict], api_key: str) -> int:
-    """Полный список авторов: Abstract Retrieval, иначе Crossref по DOI."""
-    updated = 0
-    todo = [rec for rec in records if needs_author_enrichment(rec)]
-    abstract_ok = bool(api_key) and bool(todo)
-    if abstract_ok:
-        sample, status = fetch_paper_authors(todo[0], api_key)
-        if status in {401, 403} and not sample:
-            abstract_ok = False
-        elif sample:
-            todo[0]["authors"] = sample
-            updated += 1
-            todo = todo[1:]
-        if abstract_ok and todo:
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                futures = {pool.submit(fetch_paper_authors, rec, api_key): rec for rec in todo}
-                for fut in as_completed(futures):
-                    rec = futures[fut]
-                    try:
-                        authors, _status = fut.result()
-                    except Exception:
-                        continue
-                    if authors:
-                        rec["authors"] = authors
-                        updated += 1
-    leftover = [
-        rec
-        for rec in records
-        if authors_look_truncated(rec) and (rec.get("doi") or "").strip()
-    ]
-    if leftover:
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            futures = {
-                pool.submit(fetch_crossref_authors, rec.get("doi") or ""): rec for rec in leftover
-            }
-            for fut in as_completed(futures):
-                rec = futures[fut]
-                try:
-                    extra = fut.result() or []
-                except Exception:
-                    extra = []
-                if extra:
-                    rec["authors"] = merge_author_lists(rec.get("authors") or [], extra)
-                    updated += 1
-    return updated
-
-
 def fetch_author_metrics(
     authid: str,
     api_key: str,
@@ -831,103 +642,6 @@ def expand_rsf_candidates(candidates: list[dict], window, api_key: str) -> tuple
             failed += 1
         expanded.append(row)
     return expanded, failed, counted
-
-
-def records_to_dataframe(records: list[dict]) -> pd.DataFrame:
-    rows = []
-    for rec in records:
-        rows.append(
-            {
-                "Авторы": format_authors_gost(rec["authors"]),
-                "Год": rec["year"],
-                "Название": rec["title"],
-                "Квартиль": format_quartile_cell(rec),
-                "Журнал": rec["journal"],
-                "Область знаний": rec.get("subject_areas") or "",
-                "Организации": rec.get("affiliation", ""),
-                "DOI": rec["doi"],
-            }
-        )
-    df = pd.DataFrame(rows)
-    if len(df):
-        df.index = range(1, len(df) + 1)
-    return df
-
-
-def sort_records_for_bibliography(records: list[dict], date_filter: dict | None = None) -> list[dict]:
-    return sorted(records, key=record_sort_key)
-
-
-def build_docx(records: list[dict], fmt: str) -> BytesIO:
-    doc = Document()
-    title = "Список публикаций"
-    doc.add_heading(title, level=1)
-    for idx, rec in enumerate(records, start=1):
-        text = format_gost(rec) if fmt == "ГОСТ 7.0.5" else format_apa(rec)
-        doc.add_paragraph(f"{idx}. {text}")
-    buf = BytesIO()
-    doc.save(buf)
-    buf.seek(0)
-    return buf
-
-
-def build_xlsx(
-    records: list[dict],
-    report_records: list[dict] | None = None,
-    *,
-    university: bool = False,
-    grant_rows: list[dict] | None = None,
-    profile: dict | None = None,
-) -> BytesIO:
-    df = records_to_dataframe(records)
-    df["ГОСТ 7.0.5"] = [format_gost(r) for r in records]
-    df["APA 7th"] = [format_apa(r) for r in records]
-    source = report_records if report_records is not None else records
-    report = build_report(source)
-    buf = BytesIO()
-    with pd.ExcelWriter(buf, engine="xlsxwriter") as writer:
-        df.to_excel(writer, index=False, sheet_name="Scopus")
-        if profile:
-            pd.DataFrame(
-                [
-                    {
-                        "Автор": profile_display_name(profile),
-                        "Author ID": profile.get("authid") or "",
-                        "ORCID": profile.get("orcid") or "",
-                        "Аффилиация": profile.get("profile_affil") or "",
-                        "h-индекс": profile.get("h_index") if profile.get("h_index") is not None else "",
-                        "Документы": profile.get("documents") if profile.get("documents") is not None else "",
-                        "Цитирования": (
-                            profile.get("citations")
-                            if profile.get("citations") is not None
-                            else profile.get("cited_by")
-                            if profile.get("cited_by") is not None
-                            else ""
-                        ),
-                        "Цитирующих документов": profile.get("cited_by") if profile.get("cited_by") is not None else "",
-                    }
-                ]
-            ).to_excel(writer, index=False, sheet_name="Профиль")
-        if report.year_rows:
-            pd.DataFrame(report.year_rows).to_excel(writer, index=False, sheet_name="Динамика")
-        if university:
-            authors = top_authors(source, 20)
-            if authors:
-                pd.DataFrame(authors).to_excel(writer, index=False, sheet_name="Авторы")
-        if grant_rows:
-            pd.DataFrame(grant_rows).to_excel(writer, index=False, sheet_name="РНФ")
-        if report.top_journals:
-            pd.DataFrame(report.top_journals, columns=["Источник", "Публикаций"]).to_excel(
-                writer, index=False, sheet_name="Источники"
-            )
-        area_rows = area_share_rows(source)
-        if area_rows:
-            pd.DataFrame(area_rows).to_excel(writer, index=False, sheet_name="Области знаний")
-        q_rows = quartile_share_rows(source)
-        if q_rows:
-            pd.DataFrame(q_rows).to_excel(writer, index=False, sheet_name="Квартили")
-    buf.seek(0)
-    return buf
 
 
 def _metric_text(value) -> str:

@@ -3,15 +3,22 @@
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
 
 from gasu import (
     _field_int,
+    authors_look_truncated,
+    crossref_work_url,
     entry_belongs_to_gasu,
     format_affiliations,
+    merge_author_lists,
     more_scopus_pages,
+    needs_author_enrichment,
+    paper_abstract_urls,
     parse_authors,
+    parse_crossref_authors,
     query_targets_gasu,
 )
 from subjects import extract_issns
@@ -133,3 +140,116 @@ def fetch_scopus_data(query: str, api_key: str, max_results: int | None) -> list
             break
     records.sort(key=lambda item: item.get("cover_date") or "", reverse=True)
     return records
+
+
+def _abstract_get(url: str, headers: dict, params: dict | None) -> tuple[list[dict], int]:
+    last_status = 0
+    for attempt in range(3):
+        try:
+            response = requests.get(url, headers=headers, params=params or None, timeout=45)
+        except requests.RequestException:
+            time.sleep(1.5 * (attempt + 1))
+            continue
+        last_status = response.status_code
+        if response.status_code == 429:
+            time.sleep(2 * (attempt + 1))
+            continue
+        if response.status_code != 200:
+            return [], last_status
+        try:
+            authors = parse_authors(response.json())
+        except Exception:
+            return [], last_status
+        return authors, last_status
+    return [], last_status
+
+
+def fetch_paper_authors(record: dict, api_key: str) -> tuple[list[dict], int]:
+    """Abstract Retrieval: полный список авторов, если ключ открывает этот API."""
+    headers = {"X-ELS-APIKey": api_key, "Accept": "application/json"}
+    last_status = 0
+    for url in paper_abstract_urls(record):
+        authors, last_status = _abstract_get(url, headers, None)
+        if authors:
+            return authors, last_status
+        if last_status in {401, 403}:
+            return [], last_status
+        if last_status == 200:
+            authors, full_status = _abstract_get(url, headers, {"view": "FULL"})
+            if full_status:
+                last_status = full_status
+            if authors:
+                return authors, last_status
+    return [], last_status
+
+
+def fetch_crossref_authors(doi: str) -> list[dict]:
+    """Crossref по DOI: полный список авторов без ключа Elsevier."""
+    url = crossref_work_url(doi)
+    if not url:
+        return []
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": (
+            "gasu-scopus-monitor "
+            "(https://github.com/pavelaleks/gasu-scopus-monitor; "
+            "mailto:pavelaleks@users.noreply.github.com)"
+        ),
+    }
+    try:
+        response = requests.get(url, headers=headers, timeout=20)
+    except requests.RequestException:
+        return []
+    if response.status_code != 200:
+        return []
+    try:
+        return parse_crossref_authors(response.json())
+    except Exception:
+        return []
+
+
+def enrich_record_authors(records: list[dict], api_key: str) -> int:
+    """Полный список авторов: Abstract Retrieval, иначе Crossref по DOI."""
+    updated = 0
+    todo = [rec for rec in records if needs_author_enrichment(rec)]
+    abstract_ok = bool(api_key) and bool(todo)
+    if abstract_ok:
+        sample, status = fetch_paper_authors(todo[0], api_key)
+        if status in {401, 403} and not sample:
+            abstract_ok = False
+        elif sample:
+            todo[0]["authors"] = sample
+            updated += 1
+            todo = todo[1:]
+        if abstract_ok and todo:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futures = {pool.submit(fetch_paper_authors, rec, api_key): rec for rec in todo}
+                for fut in as_completed(futures):
+                    rec = futures[fut]
+                    try:
+                        authors, _status = fut.result()
+                    except Exception:
+                        continue
+                    if authors:
+                        rec["authors"] = authors
+                        updated += 1
+    leftover = [
+        rec
+        for rec in records
+        if authors_look_truncated(rec) and (rec.get("doi") or "").strip()
+    ]
+    if leftover:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = {
+                pool.submit(fetch_crossref_authors, rec.get("doi") or ""): rec for rec in leftover
+            }
+            for fut in as_completed(futures):
+                rec = futures[fut]
+                try:
+                    extra = fut.result() or []
+                except Exception:
+                    extra = []
+                if extra:
+                    rec["authors"] = merge_author_lists(rec.get("authors") or [], extra)
+                    updated += 1
+    return updated

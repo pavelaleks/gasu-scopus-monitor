@@ -7,6 +7,8 @@
 //   /pending     — список ожидания
 //   /del <номер> — убрать из списка ожидания
 //   /stats       — сводка
+//   /list [период] — мои статьи: Word по ГОСТ, Word по APA и Excel
+//   /gasu [период] — сводка по статьям ГАГУ и Excel
 //   /check       — запустить проверку Scopus сейчас (нужен SCOPUS_GITHUB_DISPATCH_TOKEN)
 //
 // Служебные адреса (GET):
@@ -78,6 +80,8 @@ const COMMANDS = [
   { command: "bonus", description: "Премия ещё не получена" },
   { command: "add", description: "Добавить сданную статью (DOI)" },
   { command: "pending", description: "Ждут индексации" },
+  { command: "list", description: "Мои статьи: ГОСТ, APA, Excel" },
+  { command: "gasu", description: "Сводка по статьям ГАГУ" },
   { command: "stats", description: "Сводка" },
   { command: "check", description: "Проверить Scopus сейчас" },
   { command: "help", description: "Справка" },
@@ -152,10 +156,13 @@ const HELP = [
   "/add DOI или название — сданная статья, сообщу когда проиндексируют",
   "/pending — список ожидания",
   "/del 3 — убрать №3 из списка ожидания",
+  "/list — мои статьи файлами: ГОСТ, APA, Excel (/list 2025, /list 2021-2026)",
+  "/gasu — сводка по статьям ГАГУ за год (/gasu 2025, /gasu 2021-2026)",
   "/stats — сводка",
   "/check — проверить Scopus прямо сейчас",
   "",
   "Под каждой статьёй есть кнопки «Подал на премию» и «Премия получена».",
+  "Если вашу статью процитируют, сообщу об этом.",
 ].join("\n");
 
 function paperLine(p: Paper, i: number) {
@@ -297,7 +304,7 @@ async function cmdStats(chatId: number) {
   );
 }
 
-async function dispatchCheck(report = false): Promise<number> {
+async function dispatchWorkflow(inputs?: Record<string, string>): Promise<number> {
   const res = await fetch(
     `https://api.github.com/repos/${GH_REPO}/actions/workflows/scopus_notify.yml/dispatches`,
     {
@@ -308,7 +315,7 @@ async function dispatchCheck(report = false): Promise<number> {
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "scopus-monitor-bot",
       },
-      body: JSON.stringify(report ? { ref: "main", inputs: { report: "true" } } : { ref: "main" }),
+      body: JSON.stringify(inputs ? { ref: "main", inputs } : { ref: "main" }),
     },
   );
   if (res.status !== 204) console.error("GitHub dispatch", res.status, await res.text());
@@ -319,11 +326,29 @@ async function cmdCheck(chatId: number) {
   if (!GH_TOKEN) {
     return send(chatId, "Ручной запуск не настроен (нет SCOPUS_GITHUB_DISPATCH_TOKEN). Проверка и так идёт каждый день.");
   }
-  const status = await dispatchCheck(true);
+  const status = await dispatchWorkflow({ report: "true" });
   if (status === 204) {
     return send(chatId, "🔄 Запустил проверку. Итог пришлю через 1–2 минуты.");
   }
   return send(chatId, `Не получилось запустить проверку: GitHub ответил ${status}.`);
+}
+
+const PERIOD_RE = /^(\d{4})(?:\s*[-–—]\s*(\d{4}))?$/;
+
+async function cmdTask(chatId: number, task: "list" | "gasu", arg: string) {
+  const period = arg.trim();
+  if (period && !PERIOD_RE.test(period)) {
+    return send(chatId, `Не понял период «${esc(period)}». Пример: <code>/${task} 2025</code> или <code>/${task} 2021-2026</code>`);
+  }
+  if (!GH_TOKEN) {
+    return send(chatId, "Не настроен запуск задач (нет SCOPUS_GITHUB_DISPATCH_TOKEN).");
+  }
+  const status = await dispatchWorkflow({ task, args: period });
+  if (status !== 204) return send(chatId, `Не получилось запустить: GitHub ответил ${status}.`);
+  const what = task === "list"
+    ? `Готовлю список ваших статей${period ? ` за ${period}` : ""}: ГОСТ, APA и Excel.`
+    : `Готовлю сводку по ГАГУ за ${period || "текущий год"}.`;
+  return send(chatId, `⏳ ${what}\nПришлю через 1–3 минуты.`);
 }
 
 async function onCallback(cb: any) {
@@ -373,6 +398,10 @@ async function onMessage(msg: any) {
       return cmdStats(chatId);
     case "/check":
       return cmdCheck(chatId);
+    case "/list":
+      return cmdTask(chatId, "list", arg);
+    case "/gasu":
+      return cmdTask(chatId, "gasu", arg);
     default:
       // Прислали DOI без команды — считаем, что это /add.
       if (!rawCmd.startsWith("/") && extractDoi(text)) return cmdAdd(chatId, text);
@@ -403,7 +432,7 @@ async function cron() {
   const since = new Date(Date.now() - 30 * 60_000).toISOString();
   const { data } = await db.from("scopus_runs").select("id").gte("started_at", since).limit(1);
   if (data?.length) return json({ ok: true, skipped: "проверка уже была за последние 30 минут" });
-  const status = await dispatchCheck();
+  const status = await dispatchWorkflow();
   return json({ ok: status === 204, github_status: status }, status === 204 ? 200 : 502);
 }
 

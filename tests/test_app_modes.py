@@ -73,8 +73,10 @@ class AppModeTests(unittest.TestCase):
     def test_all_modes_try_abstract_retrieval_for_coauthors(self):
         text = APP_PATH.read_text(encoding="utf-8")
         self.assertIn("Дополняем соавторов по карточкам статей и DOI, если Search отдал только первого...", text)
-        self.assertIn('{"view": "FULL"}', text)
-        self.assertIn("fetch_crossref_authors", text)
+        client = (APP_PATH.parent / "scopus_client.py").read_text(encoding="utf-8")
+        self.assertIn('{"view": "FULL"}', client)
+        self.assertIn("fetch_crossref_authors", client)
+        self.assertIn("enrich_record_authors", text)
         self.assertIn("add_gasu_staff_to_rsf", text)
         self.assertIn("Ищем сотрудников ГАГУ в Scopus — не только первых авторов статей...", text)
         self.assertNotIn("if truncated and saved_mode in {MODE_UNIVERSITY, MODE_RSF}:", text)

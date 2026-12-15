@@ -302,3 +302,123 @@ class ReportTests(RunTests):
         self.tg.sent.clear()
         self._run()
         self.assertEqual(self.tg.sent, [])
+
+
+class PeriodTests(unittest.TestCase):
+    TODAY = date(2026, 12, 15)
+
+    def test_parse_period(self):
+        self.assertIsNone(notifier.parse_period("", self.TODAY))
+        self.assertEqual(notifier.parse_period("2025", self.TODAY), (2025, 2025))
+        self.assertEqual(notifier.parse_period("2026 – 2021", self.TODAY), (2021, 2026))
+        for bad in ("abc", "1980", "2025-2030"):
+            with self.assertRaises(ValueError):
+                notifier.parse_period(bad, self.TODAY)
+
+    def test_with_period_and_labels(self):
+        self.assertEqual(
+            notifier.with_period("AU-ID(1) OR ORCID(x)", (2021, 2026)),
+            "(AU-ID(1) OR ORCID(x)) AND PUBYEAR > 2020 AND PUBYEAR < 2027",
+        )
+        self.assertEqual(notifier.period_label((2025, 2025)), "за 2025 год")
+        self.assertEqual(notifier.period_suffix(None), "vse_gody")
+
+
+class CitationTests(unittest.TestCase):
+    NOW = "2026-12-15T02:17:00+00:00"
+
+    def test_growth_of_my_citations_is_reported(self):
+        plan = notifier.plan_changes(
+            [rec("m1", cited_by_count=5), rec("m2", cited_by_count=2)],
+            [rec("g1", cited_by_count=9)],
+            {
+                "m1": {"is_mine": True, "cited_by": 3},
+                "m2": {"is_mine": True, "cited_by": 2},
+                "g1": {"is_mine": False, "is_gasu": True, "cited_by": 1},
+            },
+            bootstrap=False,
+            now_iso=self.NOW,
+        )
+        self.assertEqual([(r["eid"], old, new) for r, old, new in plan.citations], [("m1", 3, 5)])
+        text = notifier.citations_message(plan.citations)
+        self.assertIn("+2", text)
+        self.assertIn("3 → <b>5</b>", text)
+
+    def test_first_known_count_is_not_news(self):
+        plan = notifier.plan_changes(
+            [rec("m1", cited_by_count=5)], [], {"m1": {"is_mine": True, "cited_by": None}}, bootstrap=False, now_iso=self.NOW
+        )
+        self.assertEqual(plan.citations, [])
+
+
+class FakeTelegramDocs(FakeTelegram):
+    def __init__(self):
+        super().__init__()
+        self.docs = []
+
+    def send_document(self, filename, data, caption=""):
+        self.docs.append((filename, data, caption))
+
+
+class TaskTests(unittest.TestCase):
+    def setUp(self):
+        self.tg = FakeTelegramDocs()
+        self.cfg = notifier.Config("k", "https://x.supabase.co", "sb_secret_x", "t", "1", "58102647800", "")
+        self.queries = []
+
+    def _fetch(self, query, key, limit):
+        self.queries.append(query)
+        return [
+            rec("2-s2.0-2", title="Second", affiliation="Gorno-Altaisk State University",
+                authors=[{"surname": "Alekseev", "given": "Pavel"}, {"surname": "Ivanova", "given": "Anna"}],
+                volume="5", issue="2", pages="10-20", doi="10.1/b", cited_by_count=3),
+            rec("2-s2.0-1", title="First", year="2025", cover_date="2025-05-01", doi="10.1/a",
+                affiliation="Gorno-Altaisk State University", volume="", issue="", pages=""),
+        ]
+
+    def _patches(self):
+        from contextlib import ExitStack
+
+        stack = ExitStack()
+        stack.enter_context(patch.object(notifier, "Telegram", return_value=self.tg))
+        stack.enter_context(patch.object(notifier, "fetch_scopus_data", side_effect=self._fetch))
+        stack.enter_context(patch.object(notifier, "prepare_records"))
+        db = stack.enter_context(patch.object(notifier, "Supabase"))
+        db.return_value.existing_papers.return_value = {"2-s2.0-2": {"eid": "2-s2.0-2", "bonus_status": "paid"}}
+        return stack
+
+    def test_list_sends_gost_apa_and_excel(self):
+        self.cfg.task_args = "2025-2026"
+        with self._patches():
+            count = notifier.run_list(self.cfg, today=date(2026, 12, 15))
+        self.assertEqual(count, 2)
+        self.assertIn("PUBYEAR > 2024 AND PUBYEAR < 2027", self.queries[0])
+        names = [name for name, _, _ in self.tg.docs]
+        self.assertEqual(names, ["spisok_GOST_2025-2026.docx", "spisok_APA_2025-2026.docx", "spisok_Scopus_2025-2026.xlsx"])
+
+        from io import BytesIO
+
+        import pandas as pd
+        from docx import Document
+
+        gost = "\n".join(p.text for p in Document(BytesIO(self.tg.docs[0][1])).paragraphs)
+        self.assertIn("Alekseev P., Ivanova A. Second // Journal. 2026. Т. 5. № 2. С. 10-20.", gost)
+        sheet = pd.read_excel(BytesIO(self.tg.docs[2][1]), sheet_name="Scopus")
+        self.assertIn("💰 премия получена", list(sheet["Премия"]))
+
+    def test_list_rejects_bad_period(self):
+        self.cfg.task_args = "когда-нибудь"
+        with self._patches():
+            notifier.run_list(self.cfg, today=date(2026, 12, 15))
+        self.assertIn("Не понял период", self.tg.sent[0][0])
+        self.assertEqual(self.tg.docs, [])
+
+    def test_gasu_sends_summary_and_excel(self):
+        with self._patches():
+            count = notifier.run_gasu(self.cfg, today=date(2026, 12, 15))
+        self.assertEqual(count, 2)
+        self.assertIn("PUBYEAR > 2025 AND PUBYEAR < 2027", self.queries[0])
+        summary = self.tg.sent[0][0]
+        self.assertIn("Статьи ГАГУ в Scopus за 2026 год: 2", summary)
+        self.assertIn("Самые активные авторы", summary)
+        self.assertEqual(self.tg.docs[0][0], "GAGU_Scopus_2026.xlsx")

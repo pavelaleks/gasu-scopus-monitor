@@ -70,6 +70,8 @@ create table if not exists public.scopus_runs (
   error         text
 );
 
+alter table public.scopus_runs add column if not exists new_citations int;
+
 alter table public.scopus_papers    enable row level security;
 alter table public.scopus_watchlist enable row level security;
 alter table public.scopus_runs      enable row level security;

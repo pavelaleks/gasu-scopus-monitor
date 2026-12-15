@@ -47,7 +47,7 @@ Supabase pg_cron (09:17 по Горно-Алтайску)
        ├─ список ожидания (сданные статьи, добавленные боту командой /add)
        ├─ новое → таблицы scopus_* в Supabase
        └─ новое → сообщение в Telegram
-Telegram-бот = Supabase Edge Function (supabase/functions/telegram-bot), не засыпает
+Telegram-бот = Supabase Edge Function (supabase/functions/scopus-telegram-bot), не засыпает
 ```
 
 Что приходит:
@@ -62,7 +62,7 @@ Telegram-бот = Supabase Edge Function (supabase/functions/telegram-bot), не
 
 ### Настройка (один раз, ~10 минут)
 
-1. **Supabase.** Лучше завести отдельный бесплатный проект, но подойдёт и существующий: все таблицы называются `scopus_*`, у них включён RLS, и чужие данные они не трогают.
+1. **Supabase.** Подойдёт и существующий проект (например, Лексикона). Всё, что создаётся, носит префикс scopus: таблицы `scopus_*` с включённым RLS, функция `scopus-telegram-bot`, секреты функций `SCOPUS_*`, задача pg_cron `scopus-notify-dispatch`. Чужие таблицы, функции и секреты не затрагиваются, историю миграций настройка тоже не трогает.
    - Project ref: Project Settings → General (`abcdefghijklmnop` из `https://abcdefghijklmnop.supabase.co`).
    - Секретный ключ: Project Settings → API Keys → `service_role` (или новый `sb_secret_…`).
    - Токен аккаунта: https://supabase.com/dashboard/account/tokens → Generate new token. Он нужен только для workflow настройки, после настройки его можно удалить.

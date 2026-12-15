@@ -1,6 +1,6 @@
 // Telegram-бот Scopus Monitor (Supabase Edge Function, webhook).
 //
-// Отвечает только владельцу (TELEGRAM_CHAT_ID). Команды:
+// Отвечает только владельцу (SCOPUS_BOT_CHAT_ID). Команды:
 //   /mine [год]  — мои статьи в Scopus со статусом премии
 //   /bonus       — мои статьи, за которые премия ещё не получена (с кнопками)
 //   /add <DOI или название> — сданная статья: сообщу, когда появится в Scopus
@@ -9,20 +9,21 @@
 //   /stats       — сводка
 //   /check       — запустить проверку Scopus сейчас (нужен GITHUB_DISPATCH_TOKEN)
 //
-// Секреты функции: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, TELEGRAM_WEBHOOK_SECRET,
-// необязательно GITHUB_DISPATCH_TOKEN и GITHUB_REPO.
+// Секреты функции (с префиксом SCOPUS_, чтобы не задеть секреты других функций
+// того же проекта): SCOPUS_BOT_TOKEN, SCOPUS_BOT_CHAT_ID, SCOPUS_BOT_WEBHOOK_SECRET,
+// необязательно SCOPUS_GITHUB_DISPATCH_TOKEN и SCOPUS_GITHUB_REPO.
 // SUPABASE_URL и SUPABASE_SERVICE_ROLE_KEY Supabase подставляет сам.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 
-const TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "";
-const OWNERS = (Deno.env.get("TELEGRAM_CHAT_ID") ?? "")
+const TOKEN = Deno.env.get("SCOPUS_BOT_TOKEN") ?? "";
+const OWNERS = (Deno.env.get("SCOPUS_BOT_CHAT_ID") ?? "")
   .split(",")
   .map((s) => s.trim())
   .filter(Boolean);
-const WEBHOOK_SECRET = Deno.env.get("TELEGRAM_WEBHOOK_SECRET") ?? "";
-const GH_TOKEN = Deno.env.get("GITHUB_DISPATCH_TOKEN") ?? "";
-const GH_REPO = Deno.env.get("GITHUB_REPO") ?? "pavelaleks/gasu-scopus-monitor";
+const WEBHOOK_SECRET = Deno.env.get("SCOPUS_BOT_WEBHOOK_SECRET") ?? "";
+const GH_TOKEN = Deno.env.get("SCOPUS_GITHUB_DISPATCH_TOKEN") ?? "";
+const GH_REPO = Deno.env.get("SCOPUS_GITHUB_REPO") ?? "pavelaleks/gasu-scopus-monitor";
 
 const db = createClient(
   Deno.env.get("SUPABASE_URL")!,
@@ -265,7 +266,7 @@ async function cmdStats(chatId: number) {
 
 async function cmdCheck(chatId: number) {
   if (!GH_TOKEN) {
-    return send(chatId, "Ручной запуск не настроен (нет GITHUB_DISPATCH_TOKEN). Проверка и так идёт каждый день.");
+    return send(chatId, "Ручной запуск не настроен (нет SCOPUS_GITHUB_DISPATCH_TOKEN). Проверка и так идёт каждый день.");
   }
   const res = await fetch(
     `https://api.github.com/repos/${GH_REPO}/actions/workflows/scopus_notify.yml/dispatches`,

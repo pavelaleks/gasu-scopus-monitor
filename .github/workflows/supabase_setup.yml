@@ -3,7 +3,8 @@ name: Supabase setup
 # Запускается вручную один раз (и после правок бота или схемы):
 #   1. создаёт таблицы scopus_* (supabase/schema.sql), ничего не удаляя;
 #   2. если задан GH_DISPATCH_TOKEN — кладёт его в Vault и ставит pg_cron (supabase/cron.sql);
-#   3. выкладывает Edge Function telegram-bot и её секреты;
+#   3. выкладывает Edge Function scopus-telegram-bot и её секреты
+#      (все с префиксом SCOPUS_: можно ставить в проект, где уже есть другие функции);
 #   4. подключает webhook Telegram к функции.
 #
 # Нужные секреты репозитория: SUPABASE_ACCESS_TOKEN, SUPABASE_PROJECT_REF,
@@ -75,25 +76,25 @@ jobs:
         with:
           version: latest
 
-      - name: Deploy telegram-bot function
+      - name: Deploy scopus-telegram-bot function
         run: |
           WEBHOOK_SECRET=$(printf '%s' "scopus-monitor:$TELEGRAM_BOT_TOKEN" | sha256sum | cut -c1-48)
           echo "::add-mask::$WEBHOOK_SECRET"
           echo "WEBHOOK_SECRET=$WEBHOOK_SECRET" >> "$GITHUB_ENV"
           secrets=(
-            "TELEGRAM_BOT_TOKEN=$TELEGRAM_BOT_TOKEN"
-            "TELEGRAM_CHAT_ID=$TELEGRAM_CHAT_ID"
-            "TELEGRAM_WEBHOOK_SECRET=$WEBHOOK_SECRET"
-            "GITHUB_REPO=$GITHUB_REPOSITORY"
+            "SCOPUS_BOT_TOKEN=$TELEGRAM_BOT_TOKEN"
+            "SCOPUS_BOT_CHAT_ID=$TELEGRAM_CHAT_ID"
+            "SCOPUS_BOT_WEBHOOK_SECRET=$WEBHOOK_SECRET"
+            "SCOPUS_GITHUB_REPO=$GITHUB_REPOSITORY"
           )
-          if [ -n "$GH_DISPATCH_TOKEN" ]; then secrets+=("GITHUB_DISPATCH_TOKEN=$GH_DISPATCH_TOKEN"); fi
+          if [ -n "$GH_DISPATCH_TOKEN" ]; then secrets+=("SCOPUS_GITHUB_DISPATCH_TOKEN=$GH_DISPATCH_TOKEN"); fi
           supabase secrets set --project-ref "$REF" "${secrets[@]}"
-          supabase functions deploy telegram-bot --project-ref "$REF" --no-verify-jwt --use-api
+          supabase functions deploy scopus-telegram-bot --project-ref "$REF" --no-verify-jwt --use-api
 
       - name: Connect Telegram webhook
         run: |
           curl -sS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
-            --data-urlencode "url=https://$REF.supabase.co/functions/v1/telegram-bot" \
+            --data-urlencode "url=https://$REF.supabase.co/functions/v1/scopus-telegram-bot" \
             --data-urlencode "secret_token=$WEBHOOK_SECRET" \
             --data-urlencode 'allowed_updates=["message","callback_query"]' | tee /tmp/hook.json
           jq -e '.ok' /tmp/hook.json > /dev/null

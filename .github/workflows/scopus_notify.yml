@@ -1,0 +1,46 @@
+name: Scopus notify
+
+# Ежедневная проверка Scopus → Supabase → Telegram.
+# Главный запуск — из Supabase pg_cron (supabase/cron.sql): его GitHub не отключит.
+# Расписание ниже — запасное, вечером; второй запуск в день ничего не дублирует.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "43 14 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scopus-notify
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install requests pandas pyarrow
+
+      - name: Check Scopus
+        env:
+          SCOPUS_API_KEY: ${{ secrets.SCOPUS_API_KEY }}
+          SUPABASE_URL: https://${{ secrets.SUPABASE_PROJECT_REF }}.supabase.co
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          MY_SCOPUS_ID: ${{ vars.MY_SCOPUS_ID || '58102647800' }}
+          MY_ORCID: ${{ vars.MY_ORCID || '0000-0003-3680-1785' }}
+          GASU_NOTIFY: ${{ vars.GASU_NOTIFY || 'digest' }}
+          GASU_YEARS_BACK: ${{ vars.GASU_YEARS_BACK || '1' }}
+        run: python notifier.py

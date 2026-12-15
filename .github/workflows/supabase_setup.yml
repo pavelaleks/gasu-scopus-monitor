@@ -1,0 +1,110 @@
+name: Supabase setup
+
+# Запускается вручную один раз (и после правок бота или схемы):
+#   1. создаёт таблицы scopus_* (supabase/schema.sql), ничего не удаляя;
+#   2. если задан GH_DISPATCH_TOKEN — кладёт его в Vault и ставит pg_cron (supabase/cron.sql);
+#   3. выкладывает Edge Function telegram-bot и её секреты;
+#   4. подключает webhook Telegram к функции.
+#
+# Нужные секреты репозитория: SUPABASE_ACCESS_TOKEN, SUPABASE_PROJECT_REF,
+# TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID; необязательно GH_DISPATCH_TOKEN.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      GH_DISPATCH_TOKEN: ${{ secrets.GH_DISPATCH_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check secrets
+        run: |
+          for name in SUPABASE_ACCESS_TOKEN REF TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID; do
+            if [ -z "${!name}" ]; then echo "::error::Secret for $name is empty"; exit 1; fi
+          done
+          if [ -n "$GH_DISPATCH_TOKEN" ] && ! [[ "$GH_DISPATCH_TOKEN" =~ ^[A-Za-z0-9_]+$ ]]; then
+            echo "::error::GH_DISPATCH_TOKEN has unexpected characters"; exit 1
+          fi
+
+      - name: Create tables
+        run: |
+          run_sql() {
+            body=$(jq -n --rawfile q "$1" '{query: $q}')
+            code=$(curl -sS -o /tmp/sql_out.json -w '%{http_code}' -X POST \
+              "https://api.supabase.com/v1/projects/$REF/database/query" \
+              -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+              -H "Content-Type: application/json" -d "$body")
+            echo "$1 → HTTP $code"
+            if [ "$code" -ge 300 ]; then cat /tmp/sql_out.json; exit 1; fi
+          }
+          run_sql supabase/schema.sql
+          if [ -n "$GH_DISPATCH_TOKEN" ]; then
+            cat > /tmp/vault.sql <<SQL
+          do \$\$
+          declare sid uuid;
+          begin
+            select id into sid from vault.secrets where name = 'scopus_github_token';
+            if sid is null then
+              perform vault.create_secret('$GH_DISPATCH_TOKEN', 'scopus_github_token', 'Запуск scopus_notify.yml из pg_cron');
+            else
+              perform vault.update_secret(sid, '$GH_DISPATCH_TOKEN');
+            end if;
+          end;
+          \$\$;
+          SQL
+            run_sql /tmp/vault.sql
+            rm -f /tmp/vault.sql
+            run_sql supabase/cron.sql
+          else
+            echo "GH_DISPATCH_TOKEN не задан: ежедневный запуск только по расписанию GitHub."
+          fi
+
+      - name: Set up Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Deploy telegram-bot function
+        run: |
+          WEBHOOK_SECRET=$(printf '%s' "scopus-monitor:$TELEGRAM_BOT_TOKEN" | sha256sum | cut -c1-48)
+          echo "::add-mask::$WEBHOOK_SECRET"
+          echo "WEBHOOK_SECRET=$WEBHOOK_SECRET" >> "$GITHUB_ENV"
+          secrets=(
+            "TELEGRAM_BOT_TOKEN=$TELEGRAM_BOT_TOKEN"
+            "TELEGRAM_CHAT_ID=$TELEGRAM_CHAT_ID"
+            "TELEGRAM_WEBHOOK_SECRET=$WEBHOOK_SECRET"
+            "GITHUB_REPO=$GITHUB_REPOSITORY"
+          )
+          if [ -n "$GH_DISPATCH_TOKEN" ]; then secrets+=("GITHUB_DISPATCH_TOKEN=$GH_DISPATCH_TOKEN"); fi
+          supabase secrets set --project-ref "$REF" "${secrets[@]}"
+          supabase functions deploy telegram-bot --project-ref "$REF" --no-verify-jwt --use-api
+
+      - name: Connect Telegram webhook
+        run: |
+          curl -sS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
+            --data-urlencode "url=https://$REF.supabase.co/functions/v1/telegram-bot" \
+            --data-urlencode "secret_token=$WEBHOOK_SECRET" \
+            --data-urlencode 'allowed_updates=["message","callback_query"]' | tee /tmp/hook.json
+          jq -e '.ok' /tmp/hook.json > /dev/null
+          curl -sS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setMyCommands" \
+            -H "Content-Type: application/json" \
+            -d '{"commands":[
+              {"command":"mine","description":"Мои статьи в Scopus"},
+              {"command":"bonus","description":"Премия ещё не получена"},
+              {"command":"add","description":"Добавить сданную статью (DOI)"},
+              {"command":"pending","description":"Ждут индексации"},
+              {"command":"stats","description":"Сводка"},
+              {"command":"check","description":"Проверить Scopus сейчас"},
+              {"command":"help","description":"Справка"}]}' > /dev/null
+          echo "Webhook подключён."

@@ -22,12 +22,9 @@ from gasu import (
     author_retrieval_urls,
     author_search_id,
     build_query,
-    entry_belongs_to_gasu,
     first_initial,
-    format_affiliations,
     gasu_affiliation_clause,
     gasu_author_affil_clause,
-    _field_int,
     needs_author_enrichment,
     normalize_orcid,
     orcid_id_query,
@@ -42,7 +39,6 @@ from gasu import (
     profile_metrics_from_papers,
     authid_on_every_paper,
     seed_profile_from_authors,
-    query_targets_gasu,
     quoted,
     record_sort_key,
     truncated_author_paper_count,
@@ -83,6 +79,7 @@ except ImportError:
     def supplement_rsf_with_profiles(candidates, profiles, counts):
         return list(candidates or []), 0
 from rsf import record_in_rsf_window, rsf_window
+from scopus_client import fetch_scopus_data, scopus_get as _scopus_get
 from scimago import (
     attach_scimago,
     format_quartile_cell,
@@ -95,7 +92,6 @@ from scimago import (
 from subjects import (
     area_share_rows,
     attach_subject_areas,
-    extract_issns,
     fetch_serial_abbrevs,
     grouped_area_counts,
 )
@@ -105,13 +101,7 @@ try:
 except Exception:
     load_dotenv = None
 
-API_URL = "https://api.elsevier.com/content/search/scopus"
 AUTHOR_URL = "https://api.elsevier.com/content/search/author"
-SEARCH_FIELDS = (
-    "dc:identifier,dc:title,dc:creator,prism:coverDate,prism:publicationName,"
-    "prism:doi,prism:volume,prism:issueIdentifier,prism:pageRange,"
-    "prism:issn,prism:eIssn,author,affiliation,citedby-count"
-)
 ENV_PATH = Path(__file__).with_name(".env")
 APP_VERSION = "1.10.11"
 APP_UPDATED_FALLBACK = "02.09.2026"
@@ -386,22 +376,6 @@ def fill_subject_areas(records: list[dict], api_key: str) -> None:
         fetch=cached_serial_abbrevs,
     )
     memory["issn"].update(cache)
-
-
-def _scopus_get(headers: dict, params: dict) -> requests.Response:
-    last_error = None
-    response = None
-    for attempt in range(3):
-        try:
-            response = requests.get(API_URL, headers=headers, params=params, timeout=60)
-            last_error = None
-            break
-        except requests.RequestException as exc:
-            last_error = exc
-            time.sleep(1.5 * (attempt + 1))
-    if last_error or response is None:
-        raise RuntimeError(f"Scopus API timeout: {last_error}") from last_error
-    return response
 
 
 def fetch_scopus_total(query: str, api_key: str) -> int:
@@ -825,81 +799,6 @@ def stamp_author_profiles(records: list[dict], api_key: str) -> int:
                     apply_author_profile(author, profile)
 
     return len({p.get("authid") for p in profiles.values() if p.get("authid")})
-
-
-def fetch_scopus_data(query: str, api_key: str, max_results: int | None) -> list[dict]:
-    headers = {"X-ELS-APIKey": api_key, "Accept": "application/json"}
-    records = []
-    start = 0
-    page_size = 25
-    total = None
-    mode = "complete"
-    while True:
-        params = {"query": query, "count": page_size, "start": start}
-        if mode == "complete":
-            params["view"] = "COMPLETE"
-        elif mode == "fields":
-            params["field"] = SEARCH_FIELDS
-        response = _scopus_get(headers, params)
-        if mode == "complete" and response.status_code in {400, 401, 403}:
-            mode = "fields"
-            params.pop("view", None)
-            params["field"] = SEARCH_FIELDS
-            response = _scopus_get(headers, params)
-        if mode == "fields" and response.status_code in {400, 401, 403}:
-            mode = "standard"
-            params.pop("field", None)
-            response = _scopus_get(headers, params)
-        if response.status_code != 200:
-            raise RuntimeError(response.text)
-        payload = response.json()
-        search_results = payload.get("search-results") or {}
-        if total is None:
-            total = int(search_results.get("opensearch:totalResults", 0))
-        entries = search_results.get("entry") or []
-        if entries and isinstance(entries, dict):
-            entries = [entries]
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            if entry.get("error"):
-                continue
-            if query_targets_gasu(query) and not entry_belongs_to_gasu(entry):
-                continue
-            cover_date = (entry.get("prism:coverDate") or "").strip()
-            records.append(
-                {
-                    "title": (entry.get("dc:title") or "").strip(),
-                    "journal": (entry.get("prism:publicationName") or "").strip(),
-                    "year": cover_date[:4],
-                    "cover_date": cover_date,
-                    "volume": (entry.get("prism:volume") or "").strip(),
-                    "issue": (entry.get("prism:issueIdentifier") or "").strip(),
-                    "pages": (entry.get("prism:pageRange") or "").strip(),
-                    "doi": (entry.get("prism:doi") or "").strip(),
-                    "scopus_id": (entry.get("dc:identifier") or "").replace("SCOPUS_ID:", ""),
-                    "eid": (entry.get("eid") or "").strip(),
-                    "authors": parse_authors(entry),
-                    "author_count": parse_author_count(entry),
-                    "affiliation": format_affiliations(entry),
-                    "issns": extract_issns(entry),
-                    "cited_by_count": _field_int(entry.get("citedby-count")),
-                }
-            )
-            if max_results and len(records) >= max_results:
-                break
-        start += page_size
-        if max_results and len(records) >= max_results:
-            break
-        if not more_scopus_pages(
-            page_len=len(entries),
-            page_size=page_size,
-            next_start=start,
-            reported_total=total,
-        ):
-            break
-    records.sort(key=lambda item: item.get("cover_date") or "", reverse=True)
-    return records
 
 
 def expand_rsf_candidates(candidates: list[dict], window, api_key: str) -> tuple[list[dict], int, int]:

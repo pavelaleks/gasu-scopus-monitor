@@ -35,13 +35,70 @@ APP_PASSWORD = "12345"
 
 После входа можно включить «Запомнить в этом браузере» — повторно пароль не спросят около 30 дней.
 
-## Чтобы приложение в Cloud не засыпало
+## Уведомления в Telegram: статья проиндексирована
 
-Streamlit Community Cloud усыпляет приложение примерно через **12 часов без визитов**. Пустые коммиты в git для этого не подходят: они засоряют историю, каждый раз пересобирают приложение и больше не считаются активностью.
+Отдельно от Streamlit работает ежедневная проверка Scopus. Ей не нужно, чтобы приложение было открыто.
 
-В репозитории стоит GitHub Action: раз в 6 часов headless-браузер открывает [gasu-scopus-monitor.streamlit.app](https://gasu-scopus-monitor.streamlit.app) и при необходимости нажимает «Yes, get this app back up!». Запуск вручную: вкладка Actions → **Keep Streamlit Alive** → **Run workflow**.
+```
+Supabase pg_cron (09:17 по Горно-Алтайску)
+  └─ запускает GitHub Actions «Scopus notify» (notifier.py)
+       ├─ ваши статьи: AU-ID 58102647800 или ORCID 0000-0003-3680-1785
+       ├─ статьи ГАГУ за текущий и прошлый год
+       ├─ список ожидания (сданные статьи, добавленные боту командой /add)
+       ├─ новое → таблицы scopus_* в Supabase
+       └─ новое → сообщение в Telegram
+Telegram-бот = Supabase Edge Function (supabase/functions/telegram-bot), не засыпает
+```
 
-Другой URL можно задать переменной репозитория `STREAMLIT_APP_URL` (Settings → Secrets and variables → Actions → Variables).
+Что приходит:
+- **🎉 Новая ваша статья в Scopus**: название, журнал, квартиль SCImago, ссылки на Scopus и DOI. Под сообщением кнопки «📝 Подал на премию» и «💰 Премия получена».
+- **✅ Проиндексирована!**: статья из списка ожидания появилась в Scopus, и видно, сколько дней её ждали. Сданные статьи ищутся ещё и по DOI или названию, поэтому найдутся, даже если Scopus завёл для них отдельный профиль автора.
+- **🏛 Новые статьи ГАГУ**: одна сводка за день. Переменная `GASU_NOTIFY`: `digest` (по умолчанию), `each` или `off`.
+- **⚠️** — если проверка не удалась.
+
+Первый запуск ничего не присылает о старых статьях: он только заполняет базу и сообщает «Мониторинг подключён».
+
+Команды бота: `/mine [год]`, `/bonus` (за какие статьи премия ещё не получена), `/add DOI или название`, `/pending`, `/del N`, `/stats`, `/check` (проверить прямо сейчас). Можно просто прислать боту DOI.
+
+### Настройка (один раз, ~10 минут)
+
+1. **Supabase.** Лучше завести отдельный бесплатный проект, но подойдёт и существующий: все таблицы называются `scopus_*`, у них включён RLS, и чужие данные они не трогают.
+   - Project ref: Project Settings → General (`abcdefghijklmnop` из `https://abcdefghijklmnop.supabase.co`).
+   - Секретный ключ: Project Settings → API Keys → `service_role` (или новый `sb_secret_…`).
+   - Токен аккаунта: https://supabase.com/dashboard/account/tokens → Generate new token. Он нужен только для workflow настройки, после настройки его можно удалить.
+2. **Telegram.** В @BotFather отправьте `/newbot` и получите токен бота. Свой `chat_id` можно узнать у @userinfobot.
+3. **GitHub-токен для ежедневного запуска.** GitHub → Settings → Developer settings → Fine-grained tokens → Generate:
+   - Repository access: только `gasu-scopus-monitor`;
+   - Permissions: **Actions — Read and write**;
+   - срок действия — год.
+
+   С этим токеном Supabase запускает проверку каждый день, а бот выполняет `/check`.
+4. **Секреты репозитория** (Settings → Secrets and variables → Actions → New repository secret):
+
+   | Секрет | Значение |
+   |---|---|
+   | `SCOPUS_API_KEY` | ключ Elsevier (тот же, что в Streamlit) |
+   | `SUPABASE_PROJECT_REF` | ref проекта |
+   | `SUPABASE_SERVICE_KEY` | `service_role` / `sb_secret_…` |
+   | `SUPABASE_ACCESS_TOKEN` | токен аккаунта Supabase |
+   | `TELEGRAM_BOT_TOKEN` | токен от @BotFather |
+   | `TELEGRAM_CHAT_ID` | ваш chat_id (можно несколько через запятую) |
+   | `GH_DISPATCH_TOKEN` | токен из п. 3 |
+
+5. Влейте изменения в `main`: запуск workflow вручную и из Supabase работает только для основной ветки.
+6. Откройте Actions → **Supabase setup** → Run workflow. Он создаст таблицы, задачу pg_cron, бота и webhook.
+7. Откройте Actions → **Scopus notify** → Run workflow. В Telegram придёт «Мониторинг подключён».
+8. Отметьте премии по старым статьям: `/bonus` в боте и кнопки под статьями.
+
+Свой Author ID или ORCID меняется переменными репозитория `MY_SCOPUS_ID` и `MY_ORCID` (Settings → Variables), в код лезть не нужно.
+
+**Почему pg_cron, а не расписание GitHub.** В публичном репозитории GitHub отключает расписание workflow после 60 дней без коммитов. Так уже случилось с «Keep Streamlit Alive»: он отключён с ноября, поэтому приложение и засыпает. Запуск из Supabase так не отключается. В `scopus_notify.yml` оставлено запасное вечернее расписание, и повторный запуск ничего не дублирует.
+
+## Streamlit Cloud засыпает
+
+Streamlit Community Cloud усыпляет приложение примерно через **12 часов без визитов**. Workflow **Keep Streamlit Alive** (headless-браузер раз в 6 часов) работает, только пока GitHub не отключит его расписание за неактивность. Включить снова: Actions → Keep Streamlit Alive → Enable workflow. Для уведомлений Streamlit не нужен вовсе.
+
+Другой URL можно задать переменной репозитория `STREAMLIT_APP_URL`.
 
 ## Примечания
 - Приложение сначала ищет ключ в `st.secrets`, затем в локальном `.env`. Если не находит — показывает поле ввода.

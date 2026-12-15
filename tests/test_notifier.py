@@ -1,0 +1,254 @@
+import unittest
+from datetime import date
+from unittest.mock import patch
+
+import notifier
+
+
+def rec(eid, title="Some paper title", doi="", affiliation="", **extra):
+    base = {
+        "eid": eid,
+        "title": title,
+        "doi": doi,
+        "journal": "Journal",
+        "year": "2026",
+        "cover_date": "2026-03-01",
+        "authors": [{"surname": "Alekseev", "initials": "P."}],
+        "affiliation": affiliation,
+        "scopus_id": eid.split(".")[-1],
+    }
+    base.update(extra)
+    return base
+
+
+class QueryTests(unittest.TestCase):
+    def test_mine_query_uses_author_id_and_orcid(self):
+        query = notifier.mine_query("58102647800", "https://orcid.org/0000-0003-3680-1785")
+        self.assertEqual(query, 'AU-ID(58102647800) OR ORCID("0000-0003-3680-1785")')
+
+    def test_gasu_query_covers_previous_year_and_in_press(self):
+        query = notifier.gasu_query(date(2026, 12, 15), 1)
+        self.assertIn("PUBYEAR > 2024", query)
+        self.assertIn("PUBYEAR < 2028", query)
+        self.assertIn("AFFILORG(", query)
+
+    def test_doi_normalization(self):
+        self.assertEqual(notifier.normalize_doi("https://doi.org/10.1234/ABC."), "10.1234/abc")
+        self.assertEqual(notifier.extract_doi("see doi:10.5555/xyz-1 please"), "10.5555/xyz-1")
+        self.assertEqual(notifier.extract_doi("no doi here"), "")
+
+    def test_watch_queries(self):
+        self.assertEqual(notifier.watch_item_query({"doi": "10.1/x"}), 'DOI("10.1/x")')
+        self.assertEqual(
+            notifier.watch_item_query({"title": 'Flora of "Altai" mountains'}),
+            'TITLE("Flora of Altai mountains")',
+        )
+        self.assertEqual(notifier.watch_item_query({"title": "short"}), "")
+
+
+class WatchMatchTests(unittest.TestCase):
+    def test_doi_match_is_exact(self):
+        item = {"doi": "10.1/ABC"}
+        self.assertTrue(notifier.watch_item_matches(item, rec("e1", doi="10.1/abc")))
+        self.assertFalse(notifier.watch_item_matches(item, rec("e1", doi="10.1/abcd")))
+
+    def test_title_match_ignores_case_and_punctuation(self):
+        item = {"title": "Ethnic identity of the Altai people: a survey"}
+        self.assertTrue(notifier.watch_item_matches(item, rec("e1", title="Ethnic Identity of the Altai People — A Survey")))
+        self.assertFalse(notifier.watch_item_matches(item, rec("e1", title="Ethnic identity")))
+
+    def test_search_watchlist_prefers_known_records(self):
+        item = {"id": 1, "doi": "10.1/abc"}
+        known = [rec("e1", doi="10.1/abc")]
+        with patch.object(notifier, "fetch_scopus_data") as fetch:
+            matches = notifier.search_watchlist([item], known, "key")
+        fetch.assert_not_called()
+        self.assertEqual(matches[0][1]["eid"], "e1")
+
+    def test_search_watchlist_queries_scopus_for_unknown(self):
+        item = {"id": 2, "doi": "10.1/zzz"}
+        with patch.object(notifier, "fetch_scopus_data", return_value=[rec("e9", doi="10.1/zzz")]) as fetch:
+            matches = notifier.search_watchlist([item], [], "key")
+        fetch.assert_called_once_with('DOI("10.1/zzz")', "key", 10)
+        self.assertEqual(matches[0][1]["eid"], "e9")
+
+
+class PlanTests(unittest.TestCase):
+    NOW = "2026-12-15T02:17:00+00:00"
+
+    def test_bootstrap_stores_everything_without_notifications(self):
+        plan = notifier.plan_changes([rec("m1")], [rec("g1")], {}, bootstrap=True, now_iso=self.NOW)
+        self.assertEqual({row["eid"] for row in plan.new_rows}, {"m1", "g1"})
+        self.assertFalse(plan.notify_mine or plan.notify_gasu)
+        self.assertNotIn("first_seen_at", plan.new_rows[0])
+
+    def test_new_papers_are_split_into_mine_and_gasu(self):
+        plan = notifier.plan_changes(
+            [rec("m1"), rec("old")],
+            [rec("m1"), rec("g1")],
+            {"old": {"eid": "old", "is_mine": True, "is_gasu": False}},
+            bootstrap=False,
+            now_iso=self.NOW,
+        )
+        self.assertEqual([r["eid"] for r in plan.notify_mine], ["m1"])
+        self.assertEqual([r["eid"] for r in plan.notify_gasu], ["g1"])
+        new = {row["eid"]: row for row in plan.new_rows}
+        self.assertTrue(new["m1"]["is_mine"])
+        self.assertTrue(new["m1"]["is_gasu"])
+        self.assertEqual(new["m1"]["first_seen_at"], self.NOW)
+        self.assertEqual([row["eid"] for row in plan.update_rows], ["old"])
+
+    def test_existing_mine_flag_survives_gasu_only_fetch(self):
+        plan = notifier.plan_changes(
+            [], [rec("p1")], {"p1": {"is_mine": True, "is_gasu": True}}, bootstrap=False, now_iso=self.NOW
+        )
+        self.assertTrue(plan.update_rows[0]["is_mine"])
+        self.assertFalse(plan.notify_mine or plan.notify_gasu)
+
+    def test_gasu_paper_later_found_in_my_profile_is_announced(self):
+        plan = notifier.plan_changes(
+            [rec("p1")], [], {"p1": {"is_mine": False, "is_gasu": True}}, bootstrap=False, now_iso=self.NOW
+        )
+        self.assertEqual([r["eid"] for r in plan.notify_mine], ["p1"])
+
+    def test_row_cleans_values(self):
+        row = notifier.record_to_row(
+            rec("e1", cover_date="2026", scimago_quartile="Нет", scimago_sjr="", cited_by_count=None),
+            is_mine=True,
+            is_gasu=False,
+        )
+        self.assertIsNone(row["cover_date"])
+        self.assertIsNone(row["quartile"])
+        self.assertIsNone(row["sjr"])
+        self.assertEqual(row["year"], 2026)
+        self.assertEqual(row["authors"], "Alekseev P.")
+
+
+class MessageTests(unittest.TestCase):
+    def test_paper_message_escapes_html(self):
+        text = notifier.paper_message(
+            rec("2-s2.0-1", title="A <b> & C", doi="10.1/x", scimago_quartile="Q2", scimago_year=2024, scimago_matched=True),
+            "Header",
+        )
+        self.assertIn("A &lt;b&gt; &amp; C", text)
+        self.assertIn("Квартиль SCImago: Q2", text)
+        self.assertIn('href="https://doi.org/10.1/x"', text)
+
+    def test_bonus_keyboard_follows_status(self):
+        labels = lambda status: [b["text"] for b in notifier.bonus_keyboard("e", status)["inline_keyboard"][0]]
+        self.assertEqual(len(labels("none")), 2)
+        self.assertEqual(len(labels("submitted")), 2)
+        self.assertEqual(len(labels("paid")), 1)
+        data = notifier.bonus_keyboard("2-s2.0-85212345678")["inline_keyboard"][0][0]["callback_data"]
+        self.assertLessEqual(len(data.encode()), 64)
+
+    def test_digest_is_limited(self):
+        records = [rec(f"e{i}", title=f"Paper {i}") for i in range(40)]
+        text = notifier.gasu_digest(records)
+        self.assertIn("Новые статьи ГАГУ в Scopus: 40", text)
+        self.assertIn("…и ещё 15", text)
+        self.assertLessEqual(len(text), notifier.MAX_TELEGRAM_TEXT)
+
+
+class SupabaseClientTests(unittest.TestCase):
+    def test_new_secret_keys_are_sent_only_as_apikey(self):
+        self.assertNotIn("Authorization", notifier.Supabase("https://x.supabase.co", "sb_secret_abc").headers)
+        self.assertIn("Authorization", notifier.Supabase("https://x.supabase.co", "eyJabc").headers)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class FakeDb:
+    def __init__(self):
+        self.tables = {"scopus_papers": {}, "scopus_watchlist": [], "scopus_runs": []}
+
+    def select(self, table, params):
+        if table == "scopus_runs":
+            return [r for r in self.tables["scopus_runs"] if r.get("ok")][:1]
+        if table == "scopus_watchlist":
+            return [w for w in self.tables["scopus_watchlist"] if not w.get("matched_at")]
+        raise AssertionError(table)
+
+    def insert(self, table, rows, *, upsert_on=None, returning=False):
+        if table == "scopus_runs":
+            row = {"id": len(self.tables["scopus_runs"]) + 1, **rows[0]}
+            self.tables["scopus_runs"].append(row)
+            return [row]
+        for row in rows:
+            if upsert_on is None:
+                assert row["eid"] not in self.tables["scopus_papers"], row["eid"]
+            self.tables[table].setdefault(row["eid"], {}).update(row)
+        return []
+
+    def update(self, table, filters, values):
+        ident = int(filters["id"].removeprefix("eq."))
+        items = self.tables[table]
+        next(item for item in items if item["id"] == ident).update(values)
+
+    def existing_papers(self, eids):
+        return {e: self.tables["scopus_papers"][e] for e in eids if e in self.tables["scopus_papers"]}
+
+
+class FakeTelegram:
+    def __init__(self):
+        self.sent = []
+
+    def send(self, text, reply_markup=None):
+        self.sent.append((text, reply_markup))
+
+
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        self.db, self.tg = FakeDb(), FakeTelegram()
+        self.cfg = notifier.Config("k", "https://x.supabase.co", "sb_secret_x", "t", "1", "58102647800", "")
+        self.scopus = {"mine": [rec("m1")], "gasu": [rec("g1")]}
+
+    def _fetch(self, query, key, limit):
+        if query.startswith("AU-ID"):
+            return list(self.scopus["mine"])
+        if query.startswith("DOI"):
+            return list(self.scopus.get("doi", []))
+        return list(self.scopus["gasu"])
+
+    def _run(self):
+        with patch.object(notifier, "Supabase", return_value=self.db), patch.object(
+            notifier, "Telegram", return_value=self.tg
+        ), patch.object(notifier, "fetch_scopus_data", side_effect=self._fetch), patch.object(
+            notifier, "attach_quartiles"
+        ):
+            return notifier.run(self.cfg, today=date(2026, 12, 15))
+
+    def test_first_run_then_new_papers_then_watchlist(self):
+        self._run()
+        self.assertEqual(len(self.tg.sent), 1)
+        self.assertIn("подключён", self.tg.sent[0][0])
+        self.assertIsNone(self.db.tables["scopus_papers"]["m1"].get("first_seen_at"))
+
+        self.tg.sent.clear()
+        self.scopus["mine"].append(rec("m2", title="Fresh paper"))
+        self.scopus["gasu"].append(rec("g2", title="Colleague paper"))
+        summary = self._run()
+        self.assertEqual((summary["new_mine"], summary["new_gasu"]), (1, 1))
+        texts = [t for t, _ in self.tg.sent]
+        self.assertTrue(any("Новая ваша статья" in t and "Fresh paper" in t for t in texts))
+        self.assertTrue(any("Новые статьи ГАГУ" in t and "Colleague paper" in t for t in texts))
+        self.assertIsNotNone(self.db.tables["scopus_papers"]["m2"]["first_seen_at"])
+
+        self.tg.sent.clear()
+        self.db.tables["scopus_watchlist"].append(
+            {"id": 7, "query": "10.9/new", "doi": "10.9/new", "title": None, "added_at": "2026-10-01T00:00:00+00:00"}
+        )
+        self.scopus["doi"] = [rec("w1", title="Submitted paper", doi="10.9/new")]
+        summary = self._run()
+        self.assertEqual(summary["watch_matched"], 1)
+        self.assertEqual(len(self.tg.sent), 1)
+        self.assertIn("Проиндексирована", self.tg.sent[0][0])
+        self.assertIn("Ждали 75 дн.", self.tg.sent[0][0])
+        self.assertTrue(self.db.tables["scopus_papers"]["w1"]["is_mine"])
+        self.assertEqual(self.db.tables["scopus_watchlist"][0]["matched_eid"], "w1")
+
+        self.tg.sent.clear()
+        self._run()
+        self.assertEqual(self.tg.sent, [])

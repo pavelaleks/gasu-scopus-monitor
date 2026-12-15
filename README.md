@@ -40,7 +40,7 @@ APP_PASSWORD = "12345"
 Отдельно от Streamlit работает ежедневная проверка Scopus. Ей не нужно, чтобы приложение было открыто.
 
 ```
-Supabase pg_cron (09:17 по Горно-Алтайску)
+Supabase pg_cron (09:17 по Горно-Алтайску) → функция бота ?cron=1
   └─ запускает GitHub Actions «Scopus notify» (notifier.py)
        ├─ ваши статьи: AU-ID 58102647800 или ORCID 0000-0003-3680-1785
        ├─ статьи ГАГУ за текущий и прошлый год
@@ -60,35 +60,25 @@ Telegram-бот = Supabase Edge Function (supabase/functions/scopus-telegram-bot
 
 Команды бота: `/mine [год]`, `/bonus` (за какие статьи премия ещё не получена), `/add DOI или название`, `/pending`, `/del N`, `/stats`, `/check` (проверить прямо сейчас). Можно просто прислать боту DOI.
 
-### Настройка (один раз, ~10 минут)
+### Настройка
 
-1. **Supabase.** Подойдёт и существующий проект (например, Лексикона). Всё, что создаётся, носит префикс scopus: таблицы `scopus_*` с включённым RLS, функция `scopus-telegram-bot`, секреты функций `SCOPUS_*`, задача pg_cron `scopus-notify-dispatch`. Чужие таблицы, функции и секреты не затрагиваются, историю миграций настройка тоже не трогает.
-   - Project ref: Project Settings → General (`abcdefghijklmnop` из `https://abcdefghijklmnop.supabase.co`).
-   - Секретный ключ: Project Settings → API Keys → `service_role` (или новый `sb_secret_…`).
-   - Токен аккаунта: https://supabase.com/dashboard/account/tokens → Generate new token. Он нужен только для workflow настройки, после настройки его можно удалить.
-2. **Telegram.** В @BotFather отправьте `/newbot` и получите токен бота. Свой `chat_id` можно узнать у @userinfobot.
-3. **GitHub-токен для ежедневного запуска.** GitHub → Settings → Developer settings → Fine-grained tokens → Generate:
-   - Repository access: только `gasu-scopus-monitor`;
-   - Permissions: **Actions — Read and write**;
-   - срок действия — год.
+Таблицы `scopus_*`, функция `scopus-telegram-bot` и задача pg_cron `scopus-notify-dispatch` уже созданы в проекте Supabase «Lexicon school» (`mhlpcwquvphrnpxsjzne`). Всё носит префикс scopus, поэтому чужие таблицы, функции и секреты не затрагиваются.
 
-   С этим токеном Supabase запускает проверку каждый день, а бот выполняет `/check`.
-4. **Секреты репозитория** (Settings → Secrets and variables → Actions → New repository secret):
+1. **Секреты функции.** В Supabase откройте Edge Functions → Secrets (https://supabase.com/dashboard/project/mhlpcwquvphrnpxsjzne/functions/secrets) и добавьте:
 
    | Секрет | Значение |
    |---|---|
-   | `SCOPUS_API_KEY` | ключ Elsevier (тот же, что в Streamlit) |
-   | `SUPABASE_PROJECT_REF` | ref проекта |
-   | `SUPABASE_SERVICE_KEY` | `service_role` / `sb_secret_…` |
-   | `SUPABASE_ACCESS_TOKEN` | токен аккаунта Supabase |
-   | `TELEGRAM_BOT_TOKEN` | токен от @BotFather |
-   | `TELEGRAM_CHAT_ID` | ваш chat_id (можно несколько через запятую) |
-   | `GH_DISPATCH_TOKEN` | токен из п. 3 |
+   | `SCOPUS_BOT_TOKEN` | токен @scopusmonitorbot от @BotFather |
+   | `SCOPUS_BOT_CHAT_ID` | ваш chat_id |
+   | `SCOPUS_GITHUB_DISPATCH_TOKEN` | GitHub fine-grained token: только этот репозиторий, Permissions → Actions: Read and write |
 
-5. Влейте изменения в `main`: запуск workflow вручную и из Supabase работает только для основной ветки.
-6. Откройте Actions → **Supabase setup** → Run workflow. Он создаст таблицы, задачу pg_cron, бота и webhook.
-7. Откройте Actions → **Scopus notify** → Run workflow. В Telegram придёт «Мониторинг подключён».
-8. Отметьте премии по старым статьям: `/bonus` в боте и кнопки под статьями.
+2. **Подключите бота.** Откройте https://mhlpcwquvphrnpxsjzne.supabase.co/functions/v1/scopus-telegram-bot?setup=1 — должно показать `"ok": true`.
+3. **Секреты репозитория.** В GitHub откройте Settings → Secrets and variables → Actions и добавьте: `SCOPUS_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `SUPABASE_PROJECT_REF` (= `mhlpcwquvphrnpxsjzne`) и `SUPABASE_SERVICE_KEY` (Project Settings → API Keys → `service_role` или `sb_secret_…`).
+4. **Влейте изменения в `main`.** Запуск workflow вручную и из Supabase работает только для основной ветки.
+5. **Первый запуск.** Отправьте боту `/check` или откройте Actions → **Scopus notify** → Run workflow. Придёт сообщение «Мониторинг подключён».
+6. **Отметьте премии по старым статьям:** `/bonus` в боте и кнопки под статьями.
+
+Чтобы развернуть всё в другом проекте Supabase, есть workflow **Supabase setup**. Ему нужны секреты `SUPABASE_ACCESS_TOKEN`, `SUPABASE_PROJECT_REF`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` и, по желанию, `GH_DISPATCH_TOKEN`.
 
 Свой Author ID или ORCID меняется переменными репозитория `MY_SCOPUS_ID` и `MY_ORCID` (Settings → Variables), в код лезть не нужно.
 

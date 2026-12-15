@@ -2,7 +2,7 @@ name: Supabase setup
 
 # Запускается вручную один раз (и после правок бота или схемы):
 #   1. создаёт таблицы scopus_* (supabase/schema.sql), ничего не удаляя;
-#   2. если задан GH_DISPATCH_TOKEN — кладёт его в Vault и ставит pg_cron (supabase/cron.sql);
+#   2. ставит ежедневную задачу pg_cron (supabase/cron.sql);
 #   3. выкладывает Edge Function scopus-telegram-bot и её секреты
 #      (все с префиксом SCOPUS_: можно ставить в проект, где уже есть другие функции);
 #   4. подключает webhook Telegram к функции.
@@ -34,9 +34,6 @@ jobs:
           for name in SUPABASE_ACCESS_TOKEN REF TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID; do
             if [ -z "${!name}" ]; then echo "::error::Secret for $name is empty"; exit 1; fi
           done
-          if [ -n "$GH_DISPATCH_TOKEN" ] && ! [[ "$GH_DISPATCH_TOKEN" =~ ^[A-Za-z0-9_]+$ ]]; then
-            echo "::error::GH_DISPATCH_TOKEN has unexpected characters"; exit 1
-          fi
 
       - name: Create tables
         run: |
@@ -50,26 +47,8 @@ jobs:
             if [ "$code" -ge 300 ]; then cat /tmp/sql_out.json; exit 1; fi
           }
           run_sql supabase/schema.sql
-          if [ -n "$GH_DISPATCH_TOKEN" ]; then
-            cat > /tmp/vault.sql <<SQL
-          do \$\$
-          declare sid uuid;
-          begin
-            select id into sid from vault.secrets where name = 'scopus_github_token';
-            if sid is null then
-              perform vault.create_secret('$GH_DISPATCH_TOKEN', 'scopus_github_token', 'Запуск scopus_notify.yml из pg_cron');
-            else
-              perform vault.update_secret(sid, '$GH_DISPATCH_TOKEN');
-            end if;
-          end;
-          \$\$;
-          SQL
-            run_sql /tmp/vault.sql
-            rm -f /tmp/vault.sql
-            run_sql supabase/cron.sql
-          else
-            echo "GH_DISPATCH_TOKEN не задан: ежедневный запуск только по расписанию GitHub."
-          fi
+          sed "s#__SUPABASE_URL__#https://$REF.supabase.co#" supabase/cron.sql > /tmp/cron.sql
+          run_sql /tmp/cron.sql
 
       - name: Set up Supabase CLI
         uses: supabase/setup-cli@v1
@@ -92,6 +71,7 @@ jobs:
           supabase functions deploy scopus-telegram-bot --project-ref "$REF" --no-verify-jwt --use-api
 
       - name: Connect Telegram webhook
+        # То же самое делает открытие https://<ref>.supabase.co/functions/v1/scopus-telegram-bot?setup=1
         run: |
           curl -sS -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
             --data-urlencode "url=https://$REF.supabase.co/functions/v1/scopus-telegram-bot" \

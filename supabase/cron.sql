@@ -1,10 +1,11 @@
 -- Ежедневный запуск проверки из Supabase.
 -- Расписание GitHub Actions в публичном репозитории отключается после 60 дней
 -- без коммитов (так уже случилось с keep_alive.yml). pg_cron в Supabase этим не
--- страдает: он раз в день просит GitHub запустить workflow scopus_notify.yml.
+-- страдает: раз в день он вызывает функцию scopus-telegram-bot?cron=1, а она
+-- запускает workflow scopus_notify.yml (токен GitHub — секрет функции
+-- SCOPUS_GITHUB_DISPATCH_TOKEN, в базе его нет).
 --
--- Токен GitHub лежит в Supabase Vault под именем scopus_github_token.
--- Его кладёт workflow «Supabase setup» (секрет GH_DISPATCH_TOKEN).
+-- __SUPABASE_URL__ подставляется при запуске (https://<ref>.supabase.co).
 
 create extension if not exists pg_cron;
 create extension if not exists pg_net;
@@ -22,18 +23,9 @@ select cron.schedule(
   'scopus-notify-dispatch',
   '17 2 * * *',
   $job$
-  select net.http_post(
-    url := 'https://api.github.com/repos/pavelaleks/gasu-scopus-monitor/actions/workflows/scopus_notify.yml/dispatches',
-    headers := jsonb_build_object(
-      'Authorization', 'Bearer ' || (
-        select decrypted_secret from vault.decrypted_secrets where name = 'scopus_github_token'
-      ),
-      'Accept', 'application/vnd.github+json',
-      'X-GitHub-Api-Version', '2022-11-28',
-      'User-Agent', 'scopus-monitor-cron',
-      'Content-Type', 'application/json'
-    ),
-    body := '{"ref": "main"}'::jsonb
+  select net.http_get(
+    url := '__SUPABASE_URL__/functions/v1/scopus-telegram-bot?cron=1',
+    timeout_milliseconds := 20000
   );
   $job$
 );

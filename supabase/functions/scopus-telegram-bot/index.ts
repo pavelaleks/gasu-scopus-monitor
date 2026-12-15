@@ -7,11 +7,19 @@
 //   /pending     — список ожидания
 //   /del <номер> — убрать из списка ожидания
 //   /stats       — сводка
-//   /check       — запустить проверку Scopus сейчас (нужен GITHUB_DISPATCH_TOKEN)
+//   /check       — запустить проверку Scopus сейчас (нужен SCOPUS_GITHUB_DISPATCH_TOKEN)
+//
+// Служебные адреса (GET):
+//   ?setup=1 — подключить webhook Telegram к этой функции и меню команд.
+//              Безопасно открыть кому угодно: webhook всегда ставится на саму функцию.
+//   ?cron=1  — запустить workflow scopus_notify.yml в GitHub (зовёт pg_cron раз в день).
+//              Не чаще раза в 30 минут, чтобы посторонний не тратил лимит Scopus.
 //
 // Секреты функции (с префиксом SCOPUS_, чтобы не задеть секреты других функций
 // того же проекта): SCOPUS_BOT_TOKEN, SCOPUS_BOT_CHAT_ID, SCOPUS_BOT_WEBHOOK_SECRET,
 // необязательно SCOPUS_GITHUB_DISPATCH_TOKEN и SCOPUS_GITHUB_REPO.
+// Секрет webhook по умолчанию выводится из токена бота (SCOPUS_BOT_WEBHOOK_SECRET
+// задавать не обязательно).
 // SUPABASE_URL и SUPABASE_SERVICE_ROLE_KEY Supabase подставляет сам.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -21,7 +29,7 @@ const OWNERS = (Deno.env.get("SCOPUS_BOT_CHAT_ID") ?? "")
   .split(",")
   .map((s) => s.trim())
   .filter(Boolean);
-const WEBHOOK_SECRET = Deno.env.get("SCOPUS_BOT_WEBHOOK_SECRET") ?? "";
+const FUNCTION_URL = `${Deno.env.get("SUPABASE_URL")}/functions/v1/scopus-telegram-bot`;
 const GH_TOKEN = Deno.env.get("SCOPUS_GITHUB_DISPATCH_TOKEN") ?? "";
 const GH_REPO = Deno.env.get("SCOPUS_GITHUB_REPO") ?? "pavelaleks/gasu-scopus-monitor";
 
@@ -55,6 +63,31 @@ type Paper = {
   bonus_status: string;
   first_seen_at: string | null;
 };
+
+async function webhookSecret(): Promise<string> {
+  const explicit = Deno.env.get("SCOPUS_BOT_WEBHOOK_SECRET") ?? "";
+  if (explicit) return explicit;
+  if (!TOKEN) return "";
+  // То же значение вычисляет .github/workflows/supabase_setup.yml.
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`scopus-monitor:${TOKEN}`));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 48);
+}
+
+const COMMANDS = [
+  { command: "mine", description: "Мои статьи в Scopus" },
+  { command: "bonus", description: "Премия ещё не получена" },
+  { command: "add", description: "Добавить сданную статью (DOI)" },
+  { command: "pending", description: "Ждут индексации" },
+  { command: "stats", description: "Сводка" },
+  { command: "check", description: "Проверить Scopus сейчас" },
+  { command: "help", description: "Справка" },
+];
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body, null, 2), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+  });
 
 const esc = (s: unknown) =>
   String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -264,10 +297,7 @@ async function cmdStats(chatId: number) {
   );
 }
 
-async function cmdCheck(chatId: number) {
-  if (!GH_TOKEN) {
-    return send(chatId, "Ручной запуск не настроен (нет SCOPUS_GITHUB_DISPATCH_TOKEN). Проверка и так идёт каждый день.");
-  }
+async function dispatchCheck(): Promise<number> {
   const res = await fetch(
     `https://api.github.com/repos/${GH_REPO}/actions/workflows/scopus_notify.yml/dispatches`,
     {
@@ -281,10 +311,19 @@ async function cmdCheck(chatId: number) {
       body: JSON.stringify({ ref: "main" }),
     },
   );
-  if (res.status === 204) {
+  if (res.status !== 204) console.error("GitHub dispatch", res.status, await res.text());
+  return res.status;
+}
+
+async function cmdCheck(chatId: number) {
+  if (!GH_TOKEN) {
+    return send(chatId, "Ручной запуск не настроен (нет SCOPUS_GITHUB_DISPATCH_TOKEN). Проверка и так идёт каждый день.");
+  }
+  const status = await dispatchCheck();
+  if (status === 204) {
     return send(chatId, "🔄 Запустил проверку. Если найдётся новое — напишу через 2–3 минуты.");
   }
-  return send(chatId, `Не получилось запустить проверку: GitHub ответил ${res.status}.`);
+  return send(chatId, `Не получилось запустить проверку: GitHub ответил ${status}.`);
 }
 
 async function onCallback(cb: any) {
@@ -341,9 +380,43 @@ async function onMessage(msg: any) {
   }
 }
 
+async function setup() {
+  if (!TOKEN) return json({ ok: false, error: "Секрет SCOPUS_BOT_TOKEN не задан" }, 500);
+  const hook = await tg("setWebhook", {
+    url: FUNCTION_URL,
+    secret_token: await webhookSecret(),
+    allowed_updates: ["message", "callback_query"],
+  });
+  const commands = await tg("setMyCommands", { commands: COMMANDS });
+  const me = await (await fetch(`https://api.telegram.org/bot${TOKEN}/getMe`)).json();
+  return json({
+    ok: hook.ok && commands.ok,
+    bot: me?.result?.username ?? null,
+    webhook: hook.ok ? "подключён" : "ошибка",
+    owners_configured: OWNERS.length > 0,
+    github_dispatch_configured: Boolean(GH_TOKEN),
+  });
+}
+
+async function cron() {
+  if (!GH_TOKEN) return json({ ok: false, error: "SCOPUS_GITHUB_DISPATCH_TOKEN не задан" }, 500);
+  const since = new Date(Date.now() - 30 * 60_000).toISOString();
+  const { data } = await db.from("scopus_runs").select("id").gte("started_at", since).limit(1);
+  if (data?.length) return json({ ok: true, skipped: "проверка уже была за последние 30 минут" });
+  const status = await dispatchCheck();
+  return json({ ok: status === 204, github_status: status }, status === 204 ? 200 : 502);
+}
+
 Deno.serve(async (req) => {
+  if (req.method === "GET") {
+    const params = new URL(req.url).searchParams;
+    if (params.has("setup")) return setup();
+    if (params.has("cron")) return cron();
+    return new Response("ok");
+  }
   if (req.method !== "POST") return new Response("ok");
-  if (WEBHOOK_SECRET && req.headers.get("x-telegram-bot-api-secret-token") !== WEBHOOK_SECRET) {
+  const secret = await webhookSecret();
+  if (!secret || req.headers.get("x-telegram-bot-api-secret-token") !== secret) {
     return new Response("forbidden", { status: 401 });
   }
   const update = await req.json().catch(() => ({}));

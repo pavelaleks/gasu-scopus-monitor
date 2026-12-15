@@ -73,19 +73,48 @@ except ImportError:
     def supplement_rsf_with_profiles(candidates, profiles, counts):
         return list(candidates or []), 0
 from rsf import record_in_rsf_window, rsf_window
-from scopus_client import (
-    enrich_record_authors,
-    fetch_scopus_data,
-    scopus_get as _scopus_get,
-)
-from exports import (
-    build_docx,
-    build_xlsx,
-    format_apa,
-    format_gost,
-    records_to_dataframe,
-    sort_records_for_bibliography,
-)
+
+def _reload_local_modules() -> None:
+    """Streamlit Cloud после обновления кода может держать в памяти старые
+    версии наших модулей, и `from module import new_name` падает с
+    ImportError. Перезагружаем их по порядку зависимостей."""
+    import importlib
+    import sys
+
+    for name in ("gasu", "subjects", "scimago", "report", "rsf", "scopus_client", "exports"):
+        module = sys.modules.get(name)
+        if module is not None:
+            importlib.reload(module)
+
+
+def _import_shared():
+    from scopus_client import enrich_record_authors, fetch_scopus_data, scopus_get
+    from exports import (
+        build_docx,
+        build_xlsx,
+        format_apa,
+        format_gost,
+        records_to_dataframe,
+        sort_records_for_bibliography,
+    )
+
+    return (
+        enrich_record_authors, fetch_scopus_data, scopus_get,
+        build_docx, build_xlsx, format_apa, format_gost,
+        records_to_dataframe, sort_records_for_bibliography,
+    )
+
+
+try:
+    _shared = _import_shared()
+except ImportError:
+    _reload_local_modules()
+    _shared = _import_shared()
+(
+    enrich_record_authors, fetch_scopus_data, _scopus_get,
+    build_docx, build_xlsx, format_apa, format_gost,
+    records_to_dataframe, sort_records_for_bibliography,
+) = _shared
 from scimago import (
     attach_scimago,
     format_ru_date,

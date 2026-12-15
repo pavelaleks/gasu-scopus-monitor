@@ -423,7 +423,7 @@ def check_report(
     lines.append(f"Ваших статей в Scopus: {mine_total}")
     lines.append(f"Статей ГАГУ за текущий и прошлый год: {gasu_total}")
     if watch_open:
-        lines.append(f"Ждут индексации: {watch_open} (/pending)")
+        lines.append(f"В списке ожидания: {watch_open} (/pending)")
     return "\n".join(lines)
 
 
@@ -578,6 +578,14 @@ def attach_quartiles(records: list[dict]) -> None:
         print(f"SCImago lookup failed: {exc}", file=sys.stderr)
 
 
+def waited_text(item: dict, today: date) -> str:
+    added = (item.get("added_at") or "")[:10]
+    if not added:
+        return ""
+    days = (today - date.fromisoformat(added)).days
+    return f"\nЖдали {days} дн. (добавлена {added[8:10]}.{added[5:7]}.{added[:4]})"
+
+
 def search_watchlist(open_items: list[dict], known: list[dict], scopus_key: str) -> list[tuple[dict, dict]]:
     """Ищет сданные статьи: сначала среди уже скачанных, потом прямым запросом DOI/TITLE.
 
@@ -620,9 +628,18 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
 
         open_items = db.select(
             "scopus_watchlist",
-            {"select": "id,query,doi,title,note,added_at", "matched_at": "is.null", "order": "id"},
+            {"select": "id,query,doi,title,note,kind,added_at", "matched_at": "is.null", "order": "id"},
         )
-        watch = search_watchlist(open_items, [*mine, *gasu], cfg.scopus_key)
+        # kind=profile: статья уже в Scopus, ждём, когда Scopus привяжет её к вашему профилю.
+        profile_items = [item for item in open_items if item.get("kind") == "profile"]
+        index_items = [item for item in open_items if item.get("kind") != "profile"]
+        watch = search_watchlist(index_items, [*mine, *gasu], cfg.scopus_key)
+        linked = []
+        for item in profile_items:
+            record = next((rec for rec in mine if watch_item_matches(item, rec)), None)
+            if record is not None and record.get("eid"):
+                linked.append((item, record))
+        profile_eids = {rec.get("eid") for rec in mine}
         watched_records = [rec for _, rec in watch]
         mine_all = [*mine, *watched_records]  # сданные вами статьи — ваши
 
@@ -639,6 +656,18 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
         db.insert("scopus_papers", plan.update_rows, upsert_on="eid")
 
         watched_eids = set()
+        for item, record in linked:
+            watched_eids.add(record["eid"])
+            db.update(
+                "scopus_watchlist",
+                {"id": f"eq.{item['id']}"},
+                {"matched_eid": record["eid"], "matched_at": now_iso},
+            )
+            tg.send(
+                paper_message(record, "🔗 <b>Scopus привязал статью к вашему профилю</b>" + waited_text(item, today)),
+                bonus_keyboard(record["eid"], existing.get(record["eid"], {}).get("bonus_status", "none")),
+            )
+
         for item, record in watch:
             watched_eids.add(record["eid"])
             db.update(
@@ -646,13 +675,17 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
                 {"id": f"eq.{item['id']}"},
                 {"matched_eid": record["eid"], "matched_at": now_iso},
             )
-            added = (item.get("added_at") or "")[:10]
-            waited = ""
-            if added:
-                days = (today - date.fromisoformat(added)).days
-                waited = f"\nЖдали {days} дн. (добавлена {added[8:10]}.{added[5:7]}.{added[:4]})"
+            header = "✅ <b>Проиндексирована!</b> Статья из вашего списка ожидания" + waited_text(item, today)
+            if record["eid"] not in profile_eids:
+                header += "\nВ ваш профиль Scopus пока не привязана — сообщу, когда привяжут."
+                db.insert("scopus_watchlist", [{
+                    "query": item.get("query") or record.get("doi") or record.get("title") or "",
+                    "doi": normalize_doi(record.get("doi") or "") or item.get("doi"),
+                    "title": record.get("title") or item.get("title"),
+                    "kind": "profile",
+                }])
             tg.send(
-                paper_message(record, "✅ <b>Проиндексирована!</b> Статья из вашего списка ожидания" + waited),
+                paper_message(record, header),
                 bonus_keyboard(record["eid"], existing.get(record["eid"], {}).get("bonus_status", "none")),
             )
 
@@ -680,7 +713,7 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
                 "Команды: /bonus — статьи без поданной премии, /add DOI — добавить сданную статью, /help."
             )
 
-        nothing_new = not (plan.notify_mine or plan.notify_gasu or watch or plan.citations)
+        nothing_new = not (plan.notify_mine or plan.notify_gasu or watch or linked or plan.citations)
         if cfg.report_always and not bootstrap:
             tg.send(check_report(
                 mine_total=len({r["eid"] for r in mine_all}),
@@ -688,8 +721,8 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
                 new_mine=len(plan.notify_mine),
                 new_gasu=len(plan.notify_gasu),
                 new_citations=sum(new - old for _, old, new in plan.citations),
-                watch_matched=len(watch),
-                watch_open=len(open_items) - len(watch),
+                watch_matched=len(watch) + len(linked),
+                watch_open=len(open_items) - len(watch) - len(linked),
                 nothing_new=nothing_new,
             ))
 
@@ -700,7 +733,7 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
             "gasu_total": len(gasu),
             "new_mine": len(plan.notify_mine),
             "new_gasu": len(plan.notify_gasu),
-            "watch_matched": len(watch),
+            "watch_matched": len(watch) + len(linked),
             "new_citations": sum(new - old for _, old, new in plan.citations),
         }
         db.update("scopus_runs", {"id": f"eq.{run_row['id']}"}, summary)

@@ -154,7 +154,7 @@ const HELP = [
   "/mine — мои статьи (можно с годом: /mine 2026)",
   "/bonus — статьи, за которые премия ещё не получена",
   "/add DOI или название — сданная статья, сообщу когда проиндексируют",
-  "/pending — список ожидания",
+  "/pending — список ожидания (индексация и привязка к профилю)",
   "/del 3 — убрать №3 из списка ожидания",
   "/list — мои статьи файлами: ГОСТ, APA, Excel (/list 2025, /list 2021-2026)",
   "/gasu — сводка по статьям ГАГУ за год (/gasu 2025, /gasu 2021-2026)",
@@ -215,12 +215,39 @@ async function cmdAdd(chatId: number, arg: string) {
   }
   const doi = extractDoi(text);
   if (doi) {
-    const { data } = await db.from("scopus_papers").select("eid,scopus_id,title,bonus_status").ilike("doi", doi).limit(1);
+    const { data } = await db.from("scopus_papers")
+      .select("eid,scopus_id,title,bonus_status,is_mine")
+      .ilike("doi", doi)
+      .limit(1);
     if (data?.length) {
-      const p = data[0] as Paper;
-      return send(chatId, `✅ Эта статья уже в Scopus:\n<a href="${scopusLink(p)}">${esc(p.title)}</a>`, {
-        reply_markup: bonusKeyboard(p.eid, p.bonus_status),
-      });
+      const p = data[0] as Paper & { is_mine: boolean };
+      const link = `<a href="${scopusLink(p)}">${esc(p.title)}</a>`;
+      if (p.is_mine) {
+        return send(chatId, `✅ Эта статья уже в Scopus и в вашем профиле:\n${link}`, {
+          reply_markup: bonusKeyboard(p.eid, p.bonus_status),
+        });
+      }
+      // В Scopus есть, но к профилю автора не привязана: ждём, пока Scopus её привяжет.
+      const { data: waiting } = await db.from("scopus_watchlist")
+        .select("id")
+        .eq("kind", "profile")
+        .ilike("doi", doi)
+        .is("matched_at", null)
+        .limit(1);
+      let id = waiting?.[0]?.id;
+      if (!id) {
+        const { data: row, error } = await db.from("scopus_watchlist")
+          .insert({ query: text, doi, title: p.title, kind: "profile" })
+          .select("id")
+          .single();
+        if (error) throw error;
+        id = row.id;
+      }
+      return send(
+        chatId,
+        `🔎 Эта статья уже в Scopus, но не привязана к вашему профилю:\n${link}\n\n` +
+          `Жду привязки (№${id} в /pending). Проверяю каждый день и напишу, когда Scopus её привяжет.`,
+      );
     }
   }
   const { data, error } = await db.from("scopus_watchlist")
@@ -237,16 +264,17 @@ async function cmdAdd(chatId: number, arg: string) {
 
 async function cmdPending(chatId: number) {
   const { data, error } = await db.from("scopus_watchlist")
-    .select("id,query,added_at")
+    .select("id,query,kind,added_at")
     .is("matched_at", null)
     .order("id");
   if (error) throw error;
   if (!data?.length) return send(chatId, "Список ожидания пуст. Добавить: /add DOI или название");
   const now = Date.now();
-  const lines = [`<b>Ждут индексации: ${data.length}</b>`, ""];
+  const lines = [`<b>Список ожидания: ${data.length}</b>`, ""];
   for (const item of data) {
     const days = Math.floor((now - Date.parse(item.added_at)) / 86_400_000);
-    lines.push(`№${item.id} · ${esc(item.query)}\n    с ${ruDate(item.added_at)}, ${days} дн.`);
+    const what = item.kind === "profile" ? "ждёт привязки к профилю" : "ждёт индексации";
+    lines.push(`№${item.id} · ${esc(item.query)}\n    ${what}, с ${ruDate(item.added_at)}, ${days} дн.`);
   }
   lines.push("", "Убрать: /del номер");
   return send(chatId, lines.join("\n"));
@@ -298,7 +326,7 @@ async function cmdStats(chatId: number) {
       `📝 подано: ${submitted}`,
       `💰 получено: ${paid}`,
       "",
-      `👀 ждут индексации: ${pending ?? 0}`,
+      `👀 в списке ожидания: ${pending ?? 0}`,
       `Последняя проверка: ${lastText}`,
     ].join("\n"),
   );

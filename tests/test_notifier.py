@@ -176,6 +176,10 @@ class FakeDb:
             row = {"id": len(self.tables["scopus_runs"]) + 1, **rows[0]}
             self.tables["scopus_runs"].append(row)
             return [row]
+        if table == "scopus_watchlist":
+            for row in rows:
+                self.tables[table].append({"id": 100 + len(self.tables[table]), **row})
+            return []
         for row in rows:
             if upsert_on is None:
                 assert row["eid"] not in self.tables["scopus_papers"], row["eid"]
@@ -252,6 +256,40 @@ class RunTests(unittest.TestCase):
         self.tg.sent.clear()
         self._run()
         self.assertEqual(self.tg.sent, [])
+
+
+    def test_profile_wait_reports_when_scopus_links_paper(self):
+        self._run()
+        # Статья уже в Scopus (как статья ГАГУ), но к профилю не привязана.
+        self.scopus["gasu"] = [rec("g1", doi="10.22059/jor.1")]
+        self.db.tables["scopus_watchlist"].append({
+            "id": 8, "query": "10.22059/jor.1", "doi": "10.22059/jor.1", "title": None,
+            "kind": "profile", "added_at": "2026-12-01T00:00:00+00:00",
+        })
+        self.tg.sent.clear()
+        self._run()
+        self.assertEqual(self.tg.sent, [])
+        self.assertFalse(self.db.tables["scopus_papers"]["g1"]["is_mine"])
+
+        self.scopus["mine"].append(rec("g1", doi="10.22059/jor.1"))
+        summary = self._run()
+        self.assertEqual(summary["watch_matched"], 1)
+        self.assertEqual(len(self.tg.sent), 1)
+        self.assertIn("привязал статью к вашему профилю", self.tg.sent[0][0])
+        self.assertIn("Ждали 14 дн.", self.tg.sent[0][0])
+        self.assertTrue(self.db.tables["scopus_papers"]["g1"]["is_mine"])
+
+    def test_indexed_but_unlinked_paper_gets_profile_wait(self):
+        self._run()
+        self.db.tables["scopus_watchlist"].append(
+            {"id": 7, "query": "10.9/new", "doi": "10.9/new", "title": None, "added_at": "2026-12-01T00:00:00+00:00"}
+        )
+        self.scopus["doi"] = [rec("w1", title="Submitted paper", doi="10.9/new")]
+        self.tg.sent.clear()
+        self._run()
+        self.assertIn("пока не привязана", self.tg.sent[0][0])
+        waiting = [w for w in self.db.tables["scopus_watchlist"] if not w.get("matched_at")]
+        self.assertEqual([(w["kind"], w["doi"]) for w in waiting], [("profile", "10.9/new")])
 
 
 class ScopusClientTests(unittest.TestCase):

@@ -72,6 +72,9 @@ create table if not exists public.scopus_runs (
 
 alter table public.scopus_runs add column if not exists new_citations int;
 
+-- index: ждём индексации; profile: статья в Scopus, ждём привязки к профилю автора.
+alter table public.scopus_watchlist add column if not exists kind text not null default 'index';
+
 alter table public.scopus_papers    enable row level security;
 alter table public.scopus_watchlist enable row level security;
 alter table public.scopus_runs      enable row level security;

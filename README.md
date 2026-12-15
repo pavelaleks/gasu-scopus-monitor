@@ -82,7 +82,7 @@ Telegram-бот = Supabase Edge Function (supabase/functions/scopus-telegram-bot
 
 Свой Author ID или ORCID меняется переменными репозитория `MY_SCOPUS_ID` и `MY_ORCID` (Settings → Variables), в код лезть не нужно.
 
-**Почему pg_cron, а не расписание GitHub.** В публичном репозитории GitHub отключает расписание workflow после 60 дней без коммитов. Так уже случилось с «Keep Streamlit Alive»: он отключён с ноября, поэтому приложение и засыпает. Запуск из Supabase так не отключается. В `scopus_notify.yml` оставлено запасное вечернее расписание, и повторный запуск ничего не дублирует.
+**Почему pg_cron, а не расписание GitHub.** В публичном репозитории GitHub отключает расписание workflow после 60 дней без коммитов. Так уже случилось с «Keep Streamlit Alive»: он отключён с ноября, поэтому приложение и засыпает. Поэтому в `scopus_notify.yml` нет расписания, только `workflow_dispatch`: такой workflow GitHub не отключает, а каждый день его запускает Supabase.
 
 ## Streamlit Cloud засыпает
 

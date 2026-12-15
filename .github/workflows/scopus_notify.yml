@@ -1,12 +1,14 @@
 name: Scopus notify
 
 # Ежедневная проверка Scopus → Supabase → Telegram.
-# Главный запуск — из Supabase pg_cron (supabase/cron.sql): его GitHub не отключит.
-# Расписание ниже — запасное, вечером; второй запуск в день ничего не дублирует.
+# Запускает её Supabase pg_cron (supabase/cron.sql) через workflow_dispatch,
+# а вручную — бот (/check) или кнопка Run workflow.
+#
+# Расписания (schedule) здесь нарочно нет: в публичном репозитории GitHub
+# отключает workflow с расписанием после 60 дней без коммитов, и тогда его
+# нельзя запустить даже извне. Workflow только с workflow_dispatch не отключается.
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "43 14 * * *"
 
 permissions:
   contents: read

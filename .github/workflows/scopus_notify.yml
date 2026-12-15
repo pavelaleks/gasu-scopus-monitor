@@ -9,6 +9,11 @@ name: Scopus notify
 # нельзя запустить даже извне. Workflow только с workflow_dispatch не отключается.
 on:
   workflow_dispatch:
+    inputs:
+      report:
+        description: "Прислать итог в Telegram, даже если новых статей нет"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -45,4 +50,5 @@ jobs:
           MY_ORCID: ${{ vars.MY_ORCID || '0000-0003-3680-1785' }}
           GASU_NOTIFY: ${{ vars.GASU_NOTIFY || 'digest' }}
           GASU_YEARS_BACK: ${{ vars.GASU_YEARS_BACK || '1' }}
+          REPORT_ALWAYS: ${{ inputs.report && '1' || '' }}
         run: python notifier.py

@@ -285,3 +285,20 @@ class ScopusClientTests(unittest.TestCase):
             records = scopus_client.fetch_scopus_data("AU-ID(1)", "key", None)
         self.assertEqual(records[0]["eid"], "2-s2.0-85000000001")
         self.assertIn("eid", calls[-1]["field"])
+
+
+class ReportTests(RunTests):
+    def test_manual_check_reports_even_without_news(self):
+        self._run()  # bootstrap
+        self.tg.sent.clear()
+        self.cfg.report_always = True
+        self._run()
+        self.assertEqual(len(self.tg.sent), 1)
+        self.assertIn("новых статей нет", self.tg.sent[0][0])
+        self.assertIn("Ваших статей в Scopus: 1", self.tg.sent[0][0])
+
+    def test_daily_check_stays_silent_without_news(self):
+        self._run()
+        self.tg.sent.clear()
+        self._run()
+        self.assertEqual(self.tg.sent, [])

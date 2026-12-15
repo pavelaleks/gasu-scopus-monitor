@@ -14,7 +14,8 @@
   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (можно несколько через запятую),
   MY_SCOPUS_ID, MY_ORCID,
   GASU_NOTIFY = digest (одна сводка, по умолчанию) | each | off,
-  GASU_YEARS_BACK = 1 (текущий год и столько лет назад).
+  GASU_YEARS_BACK = 1 (текущий год и столько лет назад),
+  REPORT_ALWAYS = 1 — прислать итог, даже если нового нет (ручной /check).
 """
 
 from __future__ import annotations
@@ -297,6 +298,28 @@ def gasu_digest(records: list[dict]) -> str:
     return text
 
 
+def check_report(
+    *,
+    mine_total: int,
+    gasu_total: int,
+    new_mine: int,
+    new_gasu: int,
+    watch_matched: int,
+    watch_open: int,
+    nothing_new: bool,
+) -> str:
+    """Итог ручной проверки (/check): чтобы после команды не было тишины."""
+    head = "✅ <b>Проверка завершена: новых статей нет</b>" if nothing_new else "✅ <b>Проверка завершена</b>"
+    lines = [head, ""]
+    if not nothing_new:
+        lines.append(f"Новых ваших: {new_mine}, ГАГУ: {new_gasu}, из списка ожидания: {watch_matched}")
+    lines.append(f"Ваших статей в Scopus: {mine_total}")
+    lines.append(f"Статей ГАГУ за текущий и прошлый год: {gasu_total}")
+    if watch_open:
+        lines.append(f"Ждут индексации: {watch_open} (/pending)")
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------- клиенты
 
 
@@ -399,6 +422,7 @@ class Config:
     my_orcid: str
     gasu_notify: str = "digest"
     gasu_years_back: int = 1
+    report_always: bool = False
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -419,6 +443,7 @@ class Config:
             my_orcid=os.getenv("MY_ORCID", "").strip(),
             gasu_notify=(os.getenv("GASU_NOTIFY") or "digest").strip().lower(),
             gasu_years_back=int(os.getenv("GASU_YEARS_BACK") or 1),
+            report_always=(os.getenv("REPORT_ALWAYS") or "").strip().lower() in {"1", "true", "yes"},
         )
 
 
@@ -529,6 +554,18 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
                 "Буду проверять Scopus каждый день и писать только о новых статьях.\n"
                 "Команды: /bonus — статьи без поданной премии, /add DOI — добавить сданную статью, /help."
             )
+
+        nothing_new = not (plan.notify_mine or plan.notify_gasu or watch)
+        if cfg.report_always and not bootstrap:
+            tg.send(check_report(
+                mine_total=len({r["eid"] for r in mine_all}),
+                gasu_total=len(gasu),
+                new_mine=len(plan.notify_mine),
+                new_gasu=len(plan.notify_gasu),
+                watch_matched=len(watch),
+                watch_open=len(open_items) - len(watch),
+                nothing_new=nothing_new,
+            ))
 
         summary = {
             "ok": True,

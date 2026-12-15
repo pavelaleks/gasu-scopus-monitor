@@ -297,7 +297,7 @@ async function cmdStats(chatId: number) {
   );
 }
 
-async function dispatchCheck(): Promise<number> {
+async function dispatchCheck(report = false): Promise<number> {
   const res = await fetch(
     `https://api.github.com/repos/${GH_REPO}/actions/workflows/scopus_notify.yml/dispatches`,
     {
@@ -308,7 +308,7 @@ async function dispatchCheck(): Promise<number> {
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "scopus-monitor-bot",
       },
-      body: JSON.stringify({ ref: "main" }),
+      body: JSON.stringify(report ? { ref: "main", inputs: { report: "true" } } : { ref: "main" }),
     },
   );
   if (res.status !== 204) console.error("GitHub dispatch", res.status, await res.text());
@@ -319,9 +319,9 @@ async function cmdCheck(chatId: number) {
   if (!GH_TOKEN) {
     return send(chatId, "Ручной запуск не настроен (нет SCOPUS_GITHUB_DISPATCH_TOKEN). Проверка и так идёт каждый день.");
   }
-  const status = await dispatchCheck();
+  const status = await dispatchCheck(true);
   if (status === 204) {
-    return send(chatId, "🔄 Запустил проверку. Если найдётся новое — напишу через 2–3 минуты.");
+    return send(chatId, "🔄 Запустил проверку. Итог пришлю через 1–2 минуты.");
   }
   return send(chatId, `Не получилось запустить проверку: GitHub ответил ${status}.`);
 }

@@ -460,3 +460,46 @@ class TaskTests(unittest.TestCase):
         self.assertIn("Статьи ГАГУ в Scopus за 2026 год: 2", summary)
         self.assertIn("Самые активные авторы", summary)
         self.assertEqual(self.tg.docs[0][0], "GAGU_Scopus_2026.xlsx")
+
+
+class AuthorTaskTests(TaskTests):
+    def _author_fetch(self, query, key, limit):
+        self.queries.append(query)
+        ivanova = {"surname": "Ivanova", "given": "Anna", "authid": "57000000001", "orcid": "0000-0002-1825-0097"}
+        petrov = {"surname": "Petrov", "given": "Ivan", "authid": "57000000002"}
+        return [
+            rec("2-s2.0-5", title="Paper five", authors=[ivanova, petrov], cited_by_count=10, doi="10.1/e", volume="1", issue="", pages=""),
+            rec("2-s2.0-4", title="Paper four", year="2024", cover_date="2024-01-01",
+                authors=[ivanova], cited_by_count=2, doi="10.1/d", volume="", issue="", pages=""),
+        ]
+
+    def test_parse_author_args(self):
+        self.assertEqual(notifier.parse_author_args("https://orcid.org/0000-0002-1825-009x 2021-2026"),
+                         ("0000-0002-1825-009X", "", "2021-2026"))
+        self.assertEqual(notifier.parse_author_args("57000000001 2025"), ("", "57000000001", "2025"))
+        with self.assertRaises(ValueError):
+            notifier.parse_author_args("Ivanova")
+
+    def test_author_by_orcid_finds_author_id_and_sends_files(self):
+        self.cfg.task_args = "0000-0002-1825-0097"
+        with self._patches(), patch.object(notifier, "fetch_scopus_data", side_effect=self._author_fetch), \
+                patch.object(notifier, "fetch_author_profile", return_value={}):
+            count = notifier.run_author(self.cfg, today=date(2026, 12, 15))
+        self.assertEqual(count, 2)
+        self.assertEqual(self.queries[0], 'ORCID("0000-0002-1825-0097")')
+        self.assertEqual(self.queries[1], 'AU-ID(57000000001) OR ORCID("0000-0002-1825-0097")')
+        summary = self.tg.sent[0][0]
+        self.assertIn("Ivanova, Anna", summary)
+        self.assertIn("Цитирований: 12", summary)
+        self.assertIn("h-индекс по этим статьям: 2", summary)
+        self.assertIn("Petrov I. (1)", summary)
+        self.assertNotIn("Не указано", summary)
+        self.assertNotIn("Ivanova, Anna (", summary)
+        names = [name for name, _, _ in self.tg.docs]
+        self.assertEqual(names, ["Ivanova_GOST_vse_gody.docx", "Ivanova_Scopus_vse_gody.xlsx"])
+
+    def test_author_bad_args(self):
+        self.cfg.task_args = "Ivanova"
+        with self._patches():
+            self.assertEqual(notifier.run_author(self.cfg, today=date(2026, 12, 15)), 0)
+        self.assertIn("ORCID", self.tg.sent[0][0])

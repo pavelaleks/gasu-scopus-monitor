@@ -837,7 +837,176 @@ def run_gasu(cfg: Config, *, today: date | None = None) -> int:
     return len(records)
 
 
-TASKS = {"check": run, "list": run_list, "gasu": run_gasu}
+ORCID_RE = re.compile(r"\b(\d{4}-\d{4}-\d{4}-\d{3}[\dXx])\b")
+
+
+def parse_author_args(text: str) -> tuple[str, str, str]:
+    """«/author ORCID|Scopus ID [период]» → (orcid, authid, период)."""
+    text = (text or "").strip()
+    match = ORCID_RE.search(text)
+    if match:
+        rest = (text[: match.start()] + " " + text[match.end():]).replace("https://orcid.org/", " ")
+        return match.group(1).upper(), "", " ".join(rest.split())
+    parts = text.split(maxsplit=1)
+    if parts and parts[0].isdigit() and len(parts[0]) >= 8:
+        return "", parts[0], parts[1].strip() if len(parts) > 1 else ""
+    raise ValueError("Пришлите ORCID или Scopus Author ID: /author 0000-0002-1825-0097 или /author 57190000000")
+
+
+def fetch_author_profile(authid: str, orcid: str, scopus_key: str) -> dict:
+    """Author Retrieval (ФИО, аффилиация, h-индекс). Ключ вне сети вуза часто не пускает — тогда {}."""
+    from gasu import apply_author_profile, author_retrieval_urls, parse_author_retrieval
+
+    profile: dict = {}
+    headers = {"X-ELS-APIKey": scopus_key, "Accept": "application/json"}
+    for url in author_retrieval_urls(authid, orcid):
+        for view in ("ENHANCED", None):
+            try:
+                response = requests.get(url, headers=headers, params={"view": view} if view else {}, timeout=45)
+                if response.status_code != 200:
+                    continue
+                apply_author_profile(profile, parse_author_retrieval(response.json()))
+            except Exception as exc:
+                print(f"Author retrieval failed: {exc}", file=sys.stderr)
+            if profile.get("surname") and profile.get("h_index") is not None:
+                return profile
+    return profile
+
+
+def author_summary(records: list[dict], profile: dict, span: tuple[int, int] | None) -> str:
+    from gasu import h_index_from_citation_counts, profile_display_name
+    from report import author_stats, build_report, ru_publications
+    from scimago import quartile_share_rows
+    from subjects import area_share_rows
+
+    authid = profile.get("authid") or ""
+    orcid = profile.get("orcid") or ""
+    name = profile_display_name(profile, fallback=authid or orcid)
+    lines = [f"👤 <b>{esc(name)}</b>"]
+    if profile.get("profile_affil"):
+        lines.append(esc(profile["profile_affil"]))
+    ids = []
+    if authid:
+        ids.append(f'Scopus ID: <a href="https://www.scopus.com/authid/detail.uri?authorId={authid}">{authid}</a>')
+    if orcid:
+        ids.append(f'ORCID: <a href="https://orcid.org/{orcid}">{orcid}</a>')
+    if ids:
+        lines.append(" · ".join(ids))
+    lines.append("")
+
+    cites = [_int_or_none(rec.get("cited_by_count")) or 0 for rec in records]
+    lines.append(f"<b>Публикаций в Scopus {period_label(span)}: {ru_publications(len(records))}</b>")
+    lines.append(f"Цитирований: {sum(cites)} · h-индекс по этим статьям: {h_index_from_citation_counts(cites)}")
+    if span is None and profile.get("h_index") is not None:
+        lines.append(f"h-индекс в профиле Scopus: {profile['h_index']}")
+    lines.append("")
+
+    report = build_report(records)
+    if len(report.year_rows) > 1:
+        lines.append("<b>По годам:</b> " + ", ".join(f"{year} — {count}" for year, count in sorted(report.counts.items())))
+    quartiles = [row for row in quartile_share_rows(records) if row["Публикаций"] and row["Квартиль"] in {"Q1", "Q2", "Q3", "Q4"}]
+    if quartiles:
+        lines.append("<b>Квартили SCImago:</b> " + ", ".join(
+            f"{row['Квартиль']} — {row['Публикаций']}" for row in quartiles
+        ))
+    areas = [row for row in area_share_rows(records) if row["Область знаний"] != "Не указано"][:5]
+    if areas:
+        lines.append("<b>Области:</b> " + ", ".join(
+            f"{esc(row['Область знаний'])} — {row['Публикаций']}" for row in areas
+        ))
+    lines.append("")
+
+    if report.top_journals:
+        lines.append("<b>Журналы:</b>")
+        for journal, count in report.top_journals[:5]:
+            lines.append(f"• {esc(journal)} — {count}")
+        lines.append("")
+
+    own = {authid} if authid else set()
+    coauthors = [
+        row for row in author_stats(records, limit=12)
+        if not (row["Author ID"] and row["Author ID"] in own)
+        and not (orcid and normalize_orcid(row["ORCID"]).upper() == orcid.upper())
+    ]
+    # Сам автор есть на каждой статье: если ID не совпал, убираем того, кто на всех.
+    coauthors = [row for row in coauthors if row["Публикаций"] < len(records) or len(records) == 1][:6]
+    if coauthors:
+        lines.append("<b>Частые соавторы:</b> " + ", ".join(
+            f"{esc(row['Автор'])} ({row['Публикаций']})" for row in coauthors
+        ))
+        lines.append("")
+
+    recent = sorted(records, key=lambda r: str(r.get("cover_date") or r.get("year") or ""), reverse=True)[:7]
+    lines.append("<b>Последние статьи:</b>")
+    for rec in recent:
+        quartile = rec.get("scimago_quartile")
+        tail = f", {quartile}" if quartile in {"Q1", "Q2", "Q3", "Q4"} else ""
+        lines.append(
+            f'• <a href="{scopus_link(rec)}">{esc(rec.get("title"))}</a> — '
+            f"{esc(rec.get('journal'))}, {esc(rec.get('year'))}{tail}"
+        )
+    text = "\n".join(lines).rstrip()
+    if len(text) > MAX_TELEGRAM_TEXT:
+        text = text[: MAX_TELEGRAM_TEXT - 1].rsplit("\n", 1)[0] + "\n…"
+    return text
+
+
+def run_author(cfg: Config, *, today: date | None = None) -> int:
+    """/author ORCID|Scopus ID [период]: публикации другого человека — сводка, ГОСТ и Excel."""
+    from exports import build_docx, build_xlsx, sort_records_for_bibliography
+    from gasu import authid_on_every_paper, paper_authors_matching, seed_profile_from_authors
+
+    today = today or date.today()
+    tg = Telegram(cfg.telegram_token, cfg.telegram_chats)
+    try:
+        orcid, authid, period = parse_author_args(cfg.task_args)
+        span = parse_period(period, today)
+    except ValueError as exc:
+        tg.send(f"⚠️ {esc(exc)}")
+        return 0
+
+    profile = fetch_author_profile(authid, orcid, cfg.scopus_key)
+    authid = authid or profile.get("authid") or ""
+    records = fetch_scopus_data(with_period(mine_query(authid, orcid), span), cfg.scopus_key, None)
+    if orcid and not authid and records:
+        # По ORCID находятся только статьи, где он указан; Author ID со всех статей добирает остальные.
+        authid = authid_on_every_paper(records)
+        if authid:
+            records = fetch_scopus_data(with_period(mine_query(authid, orcid), span), cfg.scopus_key, None)
+    who = orcid or authid
+    if not records:
+        tg.send(f"В Scopus не нашёл публикаций {esc(who)} {period_label(span)}.")
+        return 0
+
+    for author in paper_authors_matching(records, authid=authid, orcid=orcid):
+        for key, value in seed_profile_from_authors([author]).items():
+            profile.setdefault(key, value)
+    profile["authid"] = profile.get("authid") or authid
+    profile["orcid"] = profile.get("orcid") or orcid
+
+    prepare_records(records, cfg.scopus_key)
+    records = sort_records_for_bibliography(records)
+    tg.send(author_summary(records, profile, span))
+
+    from gasu import profile_display_name
+
+    name = profile_display_name(profile, fallback=who)
+    slug = "".join(ch if ch.isalnum() else "_" for ch in (profile.get("surname") or who))[:40] or "author"
+    suffix = period_suffix(span)
+    title = f"Публикации в Scopus: {name}"
+    tg.send_document(f"{slug}_GOST_{suffix}.docx", build_docx(records, "ГОСТ 7.0.5", title).getvalue(), "ГОСТ 7.0.5")
+    xlsx = build_xlsx(
+        records,
+        extra_columns={
+            "Цитирований": [r.get("cited_by_count") if r.get("cited_by_count") is not None else "" for r in records],
+            "Scopus": [scopus_link(r) for r in records],
+        },
+    )
+    tg.send_document(f"{slug}_Scopus_{suffix}.xlsx", xlsx.getvalue(), "Таблица: квартили, журналы, соавторы, цитирования")
+    return len(records)
+
+
+TASKS = {"check": run, "list": run_list, "gasu": run_gasu, "author": run_author}
 
 
 def main() -> None:

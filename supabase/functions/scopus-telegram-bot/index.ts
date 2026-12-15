@@ -9,6 +9,7 @@
 //   /stats       — сводка
 //   /list [период] — мои статьи: Word по ГОСТ, Word по APA и Excel
 //   /gasu [период] — сводка по статьям ГАГУ и Excel
+//   /author <ORCID или Scopus ID> [период] — публикации другого человека: сводка, ГОСТ и Excel
 //   /check       — запустить проверку Scopus сейчас (нужен SCOPUS_GITHUB_DISPATCH_TOKEN)
 //
 // Служебные адреса (GET):
@@ -82,6 +83,7 @@ const COMMANDS = [
   { command: "pending", description: "Ждут индексации" },
   { command: "list", description: "Мои статьи: ГОСТ, APA, Excel" },
   { command: "gasu", description: "Сводка по статьям ГАГУ" },
+  { command: "author", description: "Публикации человека по ORCID / Scopus ID" },
   { command: "stats", description: "Сводка" },
   { command: "check", description: "Проверить Scopus сейчас" },
   { command: "help", description: "Справка" },
@@ -158,6 +160,7 @@ const HELP = [
   "/del 3 — убрать №3 из списка ожидания",
   "/list — мои статьи файлами: ГОСТ, APA, Excel (/list 2025, /list 2021-2026)",
   "/gasu — сводка по статьям ГАГУ за год (/gasu 2025, /gasu 2021-2026)",
+  "/author ORCID или Scopus ID — публикации другого человека: квартили, темы, соавторы, ГОСТ и Excel (можно с периодом: /author 0000-0002-1825-0097 2021-2026). Можно просто прислать ORCID",
   "/stats — сводка",
   "/check — проверить Scopus прямо сейчас",
   "",
@@ -379,6 +382,29 @@ async function cmdTask(chatId: number, task: "list" | "gasu", arg: string) {
   return send(chatId, `⏳ ${what}\nПришлю через 1–3 минуты.`);
 }
 
+const ORCID_RE = /\b(\d{4}-\d{4}-\d{4}-\d{3}[\dXx])\b/;
+
+async function cmdAuthor(chatId: number, arg: string) {
+  const text = arg.trim().replace(/https?:\/\/orcid\.org\//i, "");
+  const orcid = text.match(ORCID_RE);
+  const authid = text.match(/^(\d{8,})\b/);
+  const ident = orcid?.[1] ?? authid?.[1] ?? "";
+  const period = (orcid ? text.replace(orcid[0], "") : text.slice(ident.length)).trim();
+  if (!ident) {
+    return send(
+      chatId,
+      "Пришлите ORCID или Scopus Author ID:\n<code>/author 0000-0002-1825-0097</code>\n<code>/author 57190000000 2021-2026</code>",
+    );
+  }
+  if (period && !PERIOD_RE.test(period)) {
+    return send(chatId, `Не понял период «${esc(period)}». Пример: <code>/author ${ident} 2021-2026</code>`);
+  }
+  if (!GH_TOKEN) return send(chatId, "Не настроен запуск задач (нет SCOPUS_GITHUB_DISPATCH_TOKEN).");
+  const status = await dispatchWorkflow({ task: "author", args: `${ident} ${period}`.trim() });
+  if (status !== 204) return send(chatId, `Не получилось запустить: GitHub ответил ${status}.`);
+  return send(chatId, `⏳ Ищу публикации ${esc(ident)}${period ? ` за ${period}` : ""} в Scopus.\nПришлю сводку, ГОСТ и Excel через 1–3 минуты.`);
+}
+
 async function onCallback(cb: any) {
   const chatId = cb.message?.chat?.id;
   if (!OWNERS.includes(String(chatId))) return tg("answerCallbackQuery", { callback_query_id: cb.id });
@@ -430,9 +456,13 @@ async function onMessage(msg: any) {
       return cmdTask(chatId, "list", arg);
     case "/gasu":
       return cmdTask(chatId, "gasu", arg);
+    case "/author":
+      return cmdAuthor(chatId, arg);
     default:
       // Прислали DOI без команды — считаем, что это /add.
       if (!rawCmd.startsWith("/") && extractDoi(text)) return cmdAdd(chatId, text);
+      // Прислали ORCID без команды — это /author.
+      if (!rawCmd.startsWith("/") && ORCID_RE.test(text)) return cmdAuthor(chatId, text);
       return send(chatId, HELP);
   }
 }

@@ -97,3 +97,27 @@ drop trigger if exists scopus_papers_touch on public.scopus_papers;
 create trigger scopus_papers_touch
   before update on public.scopus_papers
   for each row execute function public.scopus_touch_updated_at();
+
+-- Белый список журналов (ЕГПНИ): уровень 1–4. Источник статьи: scopus, openalex, crossref (/add).
+alter table public.scopus_papers add column if not exists wl_level int;       -- уровень на год публикации
+alter table public.scopus_papers add column if not exists wl_level_now int;   -- текущий уровень журнала
+alter table public.scopus_papers add column if not exists wl_title text;
+alter table public.scopus_papers add column if not exists source text not null default 'scopus';
+alter table public.scopus_runs add column if not exists openalex boolean;
+alter table public.scopus_runs add column if not exists new_whitelist int;
+
+-- Копия data/whitelist.json.gz; заполняет notifier.py (sync_whitelist), когда меняется версия выгрузки.
+create table if not exists public.scopus_whitelist (
+  key          text primary key,       -- первый ISSN журнала
+  title        text not null,
+  issns        text[] not null,        -- ISSN без дефиса: 24099554
+  levels       jsonb not null,         -- {"2023": 3, "2025": 4}: уровень по годам пересмотра
+  level_now    int,
+  state        text,
+  accepted     date,
+  discontinued date,
+  in_scopus    boolean not null default false,
+  version      text not null           -- дата выгрузки
+);
+create index if not exists scopus_whitelist_issns_idx on public.scopus_whitelist using gin (issns);
+alter table public.scopus_whitelist enable row level security;

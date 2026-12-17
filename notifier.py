@@ -175,6 +175,36 @@ def record_to_row(record: dict, *, is_mine: bool, is_gasu: bool) -> dict:
         "cited_by": _int_or_none(record.get("cited_by_count")),
         "is_mine": is_mine,
         "is_gasu": is_gasu,
+        "wl_level": record.get("wl_level"),
+        "wl_level_now": record.get("wl_level_now"),
+        "wl_title": record.get("wl_title") or None,
+        "source": record.get("source") or "scopus",
+    }
+
+
+def row_to_record(row: dict) -> dict:
+    """Строка scopus_papers → запись как из Scopus (для статей вне Scopus в /list)."""
+    authors = []
+    for part in (row.get("authors") or "").split(", "):
+        bits = part.strip().rsplit(" ", 1)
+        if bits and bits[0] and not bits[0].startswith("и ещё"):
+            authors.append({"surname": bits[0], "given": "", "initials": bits[1] if len(bits) > 1 else ""})
+    return {
+        "eid": row.get("eid"),
+        "scopus_id": row.get("scopus_id") or "",
+        "source": row.get("source") or "scopus",
+        "doi": row.get("doi") or "",
+        "title": row.get("title") or "",
+        "journal": row.get("journal") or "",
+        "year": str(row.get("year") or ""),
+        "cover_date": row.get("cover_date") or "",
+        "volume": row.get("volume") or "",
+        "issue": row.get("issue") or "",
+        "pages": row.get("pages") or "",
+        "authors": authors,
+        "affiliation": row.get("affiliation") or "",
+        "issns": row.get("issns") or [],
+        "cited_by_count": row.get("cited_by"),
     }
 
 
@@ -243,6 +273,10 @@ def esc(value) -> str:
 
 
 def scopus_link(record: dict) -> str:
+    if (record.get("source") or "scopus") != "scopus":  # статья вне Scopus — ссылка на DOI
+        if record.get("doi"):
+            return f"https://doi.org/{record['doi']}"
+        return f"https://openalex.org/{record.get('openalex_id') or ''}"
     scopus_id = (record.get("scopus_id") or "").strip()
     if scopus_id:
         return f"https://www.scopus.com/pages/publications/{scopus_id}"
@@ -256,6 +290,28 @@ def quartile_text(record: dict) -> str:
     year = record.get("scimago_year")
     suffix = "" if record.get("scimago_matched") or not year else f" (SJR {year})"
     return f"{quartile}{suffix}"
+
+
+def whitelist_text(record: dict) -> str:
+    level, now = record.get("wl_level"), record.get("wl_level_now")
+    if level:
+        return f"уровень {level}" + (f" (сейчас {now})" if now and now != level else "")
+    if record.get("wl_title"):
+        if record.get("wl_state") == "discontinued":
+            return "журнал исключён из списка"
+        return f"на год публикации журнала в списке не было (сейчас уровень {now})" if now else "уровня нет"
+    return "журнала нет в списке"
+
+
+def whitelist_line(records: list[dict]) -> str:
+    """«Белый список: ур. 1 — 2, ур. 2 — 5, нет — 3 · и Scopus, и БС: 7»."""
+    if not any("wl_level" in rec for rec in records):
+        return ""
+    from whitelist import both_lists_count, level_share_rows
+
+    parts = [f"{row['Уровень'].lower()} — {row['Публикаций']}" for row in level_share_rows(records) if row["Публикаций"]]
+    return "<b>Белый список (на год публикации):</b> " + ", ".join(parts) + \
+        f"\nВ Scopus и в Белом списке одновременно: {both_lists_count(records)}"
 
 
 def paper_message(record: dict, header: str) -> str:
@@ -272,11 +328,17 @@ def paper_message(record: dict, header: str) -> str:
     )
     if where:
         lines.append(where)
-    lines.append(f"Квартиль SCImago: {esc(quartile_text(record))}")
+    scopus = (record.get("source") or "scopus") == "scopus"
+    if scopus:
+        lines.append(f"Квартиль SCImago: {esc(quartile_text(record))}")
+    if "wl_level" in record:
+        lines.append(f"Белый список: {esc(whitelist_text(record))}")
+        if scopus and record.get("wl_level"):
+            lines.append("✅ Учтена и в Scopus, и в Белом списке")
     authors = format_authors(record)
     if authors:
         lines.append(f"Авторы: {esc(authors)}")
-    links = [f'<a href="{esc(scopus_link(record))}">Scopus</a>']
+    links = [f'<a href="{esc(scopus_link(record))}">Scopus</a>'] if scopus else []
     if record.get("doi"):
         links.append(f'<a href="https://doi.org/{esc(record["doi"])}">DOI</a>')
     lines.append(" · ".join(links))
@@ -384,6 +446,10 @@ def gasu_summary(records: list[dict], span: tuple[int, int] | None) -> str:
             f"{row['Квартиль']} — {row['Публикаций']} ({row['Доля']})" for row in quartiles
         ))
         lines.append("")
+    wl = whitelist_line(records)
+    if wl:
+        lines.append(wl)
+        lines.append("")
     authors = author_stats(records, only_gasu=True, limit=10)
     if authors:
         lines.append("<b>Самые активные авторы:</b>")
@@ -411,6 +477,8 @@ def check_report(
     watch_open: int,
     nothing_new: bool,
     new_citations: int = 0,
+    new_whitelist: int = 0,
+    whitelist_total: int = 0,
 ) -> str:
     """Итог ручной проверки (/check): чтобы после команды не было тишины."""
     head = "✅ <b>Проверка завершена: новых статей нет</b>" if nothing_new else "✅ <b>Проверка завершена</b>"
@@ -418,9 +486,11 @@ def check_report(
     if not nothing_new:
         lines.append(
             f"Новых ваших: {new_mine}, ГАГУ: {new_gasu}, из списка ожидания: {watch_matched}, "
-            f"новых цитирований: {new_citations}"
+            f"в Белом списке вне Scopus: {new_whitelist}, новых цитирований: {new_citations}"
         )
     lines.append(f"Ваших статей в Scopus: {mine_total}")
+    if whitelist_total:
+        lines.append(f"Ваших статей вне Scopus в журналах Белого списка: {whitelist_total}")
     lines.append(f"Статей ГАГУ за текущий и прошлый год: {gasu_total}")
     if watch_open:
         lines.append(f"В списке ожидания: {watch_open} (/pending)")
@@ -480,6 +550,15 @@ class Supabase:
         )
         self._check(response)
 
+    def delete(self, table: str, filters: dict) -> None:
+        response = requests.delete(
+            f"{self.base}/{table}",
+            headers={**self.headers, "Prefer": "return=minimal"},
+            params=filters,
+            timeout=60,
+        )
+        self._check(response)
+
     def existing_papers(self, eids: list[str]) -> dict[str, dict]:
         found: dict[str, dict] = {}
         for start in range(0, len(eids), 80):
@@ -487,7 +566,7 @@ class Supabase:
             rows = self.select(
                 "scopus_papers",
                 {
-                    "select": "eid,is_mine,is_gasu,bonus_status,cited_by",
+                    "select": "eid,doi,source,is_mine,is_gasu,bonus_status,cited_by",
                     "eid": "in.(" + ",".join(f'"{eid}"' for eid in chunk) + ")",
                 },
             )
@@ -570,12 +649,81 @@ class Config:
 
 
 def attach_quartiles(records: list[dict]) -> None:
+    """Квартиль SCImago и уровень Белого списка."""
     try:
         from scimago import attach_scimago
 
         attach_scimago(records)
     except Exception as exc:  # квартиль — приятное дополнение, не повод падать
         print(f"SCImago lookup failed: {exc}", file=sys.stderr)
+    try:
+        from whitelist import attach_whitelist
+
+        attach_whitelist(records)
+    except Exception as exc:
+        print(f"Whitelist lookup failed: {exc}", file=sys.stderr)
+
+
+def sync_whitelist(db) -> int:
+    """Копия справочника Белого списка в Supabase (для /add в боте). Только если версия сменилась."""
+    from whitelist import get_index, normalize_issn
+
+    index = get_index()
+    if not index.version:
+        return 0
+    if db.select("scopus_whitelist", {"select": "key", "version": f"eq.{index.version}", "limit": "1"}):
+        return 0
+    rows: dict[str, dict] = {}
+    for journal in index.journals:
+        issns = [normalize_issn(i) for i in journal.issns if normalize_issn(i)]
+        if not issns or issns[0] in rows:
+            continue
+        rows[issns[0]] = {
+            "key": issns[0],
+            "title": journal.display_title,
+            "issns": issns,
+            "levels": {str(year): level for year, level in journal.levels.items()},
+            "level_now": journal.current_level(),
+            "state": journal.state or None,
+            "accepted": journal.accepted or None,
+            "discontinued": journal.discontinued or None,
+            "in_scopus": journal.in_scopus,
+            "version": index.version,
+        }
+    db.insert("scopus_whitelist", list(rows.values()), upsert_on="key")
+    db.delete("scopus_whitelist", {"version": f"neq.{index.version}"})
+    print(f"Whitelist synced: {len(rows)} journals, version {index.version}")
+    return len(rows)
+
+
+def fetch_whitelist_mine(cfg: "Config", scopus_records: list[dict], span=None) -> tuple[list[dict], bool]:
+    """Ваши статьи из OpenAlex (по ORCID) в журналах Белого списка, которых нет в Scopus."""
+    if not cfg.my_orcid:
+        return [], False
+    try:
+        from openalex import fetch_works_by_orcid, whitelist_only
+
+        works = fetch_works_by_orcid(cfg.my_orcid, span)
+        attach_quartiles(works)
+        return whitelist_only(works, scopus_records), True
+    except Exception as exc:
+        print(f"OpenAlex failed: {exc}", file=sys.stderr)
+        return [], False
+
+
+def whitelist_intro(scopus_mine: list[dict], wl_mine: list[dict]) -> str:
+    """Один раз, при подключении Белого списка: где сейчас ваши статьи."""
+    unique = list({rec["eid"]: rec for rec in scopus_mine if rec.get("eid")}.values())
+    lines = ["📗 <b>Подключён Белый список журналов</b>", ""]
+    lines.append(f"Ваших статей в Scopus: {len(unique)}")
+    line = whitelist_line(unique)
+    if line:
+        lines.append(line)
+    lines.append(f"Ваших статей вне Scopus в журналах Белого списка: {len(wl_mine)}")
+    lines += ["", "Теперь у каждой статьи два показателя: квартиль Scopus и уровень Белого списка "
+                  "(1 — высший, 4 — низший) на год публикации. Новые статьи в журналах Белого списка "
+                  "буду присылать, даже если их нет в Scopus. /mine — весь список."]
+    return "\n".join(lines)
 
 
 def waited_text(item: dict, today: date) -> str:
@@ -621,6 +769,11 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
     run_row = db.insert("scopus_runs", [{"bootstrap": bootstrap}], returning=True)[0]
 
     try:
+        try:
+            sync_whitelist(db)
+        except Exception as exc:
+            print(f"Whitelist sync failed: {exc}", file=sys.stderr)
+
         query = mine_query(cfg.my_scopus_id, cfg.my_orcid)
         mine = fetch_scopus_data(query, cfg.scopus_key, None) if query else []
         gasu = fetch_scopus_data(gasu_query(today, cfg.gasu_years_back), cfg.scopus_key, None)
@@ -648,12 +801,32 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
             raise RuntimeError(f"У {len(missing)} статей из Scopus нет EID и Scopus ID — нечего сохранить")
 
         attach_quartiles([*mine_all, *gasu])
-        eids = sorted({rec["eid"] for rec in [*mine_all, *gasu] if rec.get("eid")})
+
+        # Статьи вне Scopus в журналах Белого списка (OpenAlex по ORCID).
+        wl_mine, openalex_ok = fetch_whitelist_mine(cfg, [*mine_all, *gasu])
+        wl_bootstrap = bootstrap or (openalex_ok and not db.select(
+            "scopus_runs", {"select": "id", "ok": "eq.true", "openalex": "eq.true", "limit": "1"}
+        ))
+        # Статья вне Scopus, которая теперь появилась в Scopus: переносим статус премии и убираем дубль.
+        scopus_by_doi = {normalize_doi(r.get("doi") or ""): r for r in mine_all if r.get("doi")}
+        replaced = []
+        for row in db.select("scopus_papers", {"select": "eid,doi,bonus_status", "source": "neq.scopus"}):
+            match = scopus_by_doi.get(normalize_doi(row.get("doi") or ""))
+            if match is not None:
+                replaced.append((row, match))
+        wl_mine = [rec for rec in wl_mine if rec["eid"] not in {row["eid"] for row, _ in replaced}]
+
+        eids = sorted({rec["eid"] for rec in [*mine_all, *gasu, *wl_mine] if rec.get("eid")})
         existing = db.existing_papers(eids)
         plan = plan_changes(mine_all, gasu, existing, bootstrap=bootstrap, now_iso=now_iso)
+        wl_plan = plan_changes(wl_mine, [], existing, bootstrap=wl_bootstrap, now_iso=now_iso)
 
-        db.insert("scopus_papers", plan.new_rows)
-        db.insert("scopus_papers", plan.update_rows, upsert_on="eid")
+        db.insert("scopus_papers", [*plan.new_rows, *wl_plan.new_rows])
+        db.insert("scopus_papers", [*plan.update_rows, *wl_plan.update_rows], upsert_on="eid")
+        for row, match in replaced:
+            if (row.get("bonus_status") or "none") != "none":
+                db.update("scopus_papers", {"eid": f"eq.{match['eid']}"}, {"bonus_status": row["bonus_status"]})
+            db.delete("scopus_papers", {"eid": f"eq.{row['eid']}"})
 
         watched_eids = set()
         for item, record in linked:
@@ -694,8 +867,18 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
                 continue
             tg.send(paper_message(record, "🎉 <b>Новая ваша статья в Scopus</b>"), bonus_keyboard(record["eid"]))
 
-        if plan.citations:
-            tg.send(citations_message(plan.citations))
+        for record in wl_plan.notify_mine:
+            tg.send(
+                paper_message(record, "📗 <b>Новая ваша статья в журнале Белого списка</b> (в Scopus её пока нет)"),
+                bonus_keyboard(record["eid"]),
+            )
+
+        citations = [*plan.citations, *wl_plan.citations]
+        if citations:
+            tg.send(citations_message(citations))
+
+        if wl_bootstrap and openalex_ok and not bootstrap:
+            tg.send(whitelist_intro(mine_all, wl_mine))
 
         if plan.notify_gasu and cfg.gasu_notify == "each":
             for record in plan.notify_gasu:
@@ -713,14 +896,16 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
                 "Команды: /bonus — статьи без поданной премии, /add DOI — добавить сданную статью, /help."
             )
 
-        nothing_new = not (plan.notify_mine or plan.notify_gasu or watch or linked or plan.citations)
+        nothing_new = not (plan.notify_mine or plan.notify_gasu or watch or linked or citations or wl_plan.notify_mine)
         if cfg.report_always and not bootstrap:
             tg.send(check_report(
                 mine_total=len({r["eid"] for r in mine_all}),
                 gasu_total=len(gasu),
                 new_mine=len(plan.notify_mine),
                 new_gasu=len(plan.notify_gasu),
-                new_citations=sum(new - old for _, old, new in plan.citations),
+                new_citations=sum(new - old for _, old, new in citations),
+                new_whitelist=len(wl_plan.notify_mine),
+                whitelist_total=len(wl_mine),
                 watch_matched=len(watch) + len(linked),
                 watch_open=len(open_items) - len(watch) - len(linked),
                 nothing_new=nothing_new,
@@ -734,7 +919,9 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
             "new_mine": len(plan.notify_mine),
             "new_gasu": len(plan.notify_gasu),
             "watch_matched": len(watch) + len(linked),
-            "new_citations": sum(new - old for _, old, new in plan.citations),
+            "new_citations": sum(new - old for _, old, new in citations),
+            "new_whitelist": len(wl_plan.notify_mine),
+            "openalex": openalex_ok,
         }
         db.update("scopus_runs", {"id": f"eq.{run_row['id']}"}, summary)
         print(json.dumps(summary, ensure_ascii=False))
@@ -765,6 +952,13 @@ def prepare_records(records: list[dict], scopus_key: str) -> None:
         print(f"Subject areas failed: {exc}", file=sys.stderr)
 
 
+def year_in_span(year, span: tuple[int, int] | None) -> bool:
+    if span is None:
+        return True
+    value = _int_or_none(year)
+    return value is not None and span[0] <= value <= span[1]
+
+
 def run_list(cfg: Config, *, today: date | None = None) -> int:
     """/list [период]: ваши статьи — Word по ГОСТ, Word по APA и Excel."""
     from exports import build_docx, build_xlsx, sort_records_for_bibliography
@@ -778,30 +972,56 @@ def run_list(cfg: Config, *, today: date | None = None) -> int:
         return 0
     query = mine_query(cfg.my_scopus_id, cfg.my_orcid)
     records = fetch_scopus_data(with_period(query, span), cfg.scopus_key, None) if query else []
-    if not records:
-        tg.send(f"В Scopus нет ваших статей {period_label(span)}.")
-        return 0
     prepare_records(records, cfg.scopus_key)
-    records = sort_records_for_bibliography(records)
 
-    bonus = {}
+    db = None
     try:
         db = Supabase(cfg.supabase_url, cfg.supabase_key)
-        existing = db.existing_papers([r["eid"] for r in records])
-        bonus = {eid: row.get("bonus_status") or "none" for eid, row in existing.items()}
     except Exception as exc:
-        print(f"Bonus statuses unavailable: {exc}", file=sys.stderr)
+        print(f"Supabase unavailable: {exc}", file=sys.stderr)
+    # Статьи вне Scopus в журналах Белого списка: из OpenAlex и добавленные через /add.
+    extra, _ = fetch_whitelist_mine(cfg, records, span)
+    if db is not None:
+        try:
+            rows = db.select("scopus_papers", {"select": "*", "is_mine": "eq.true", "source": "neq.scopus"})
+            saved = [row_to_record(row) for row in rows if year_in_span(row.get("year"), span)]
+            attach_quartiles(saved)
+            known = {rec["eid"] for rec in extra}
+            extra += [rec for rec in saved if rec["eid"] not in known]
+        except Exception as exc:
+            print(f"Saved papers unavailable: {exc}", file=sys.stderr)
+    from openalex import whitelist_only
+
+    records = sort_records_for_bibliography([*records, *whitelist_only(extra, records)])
+    if not records:
+        tg.send(f"Нет ваших статей в Scopus и в Белом списке {period_label(span)}.")
+        return 0
+
+    bonus = {}
+    if db is not None:
+        try:
+            existing = db.existing_papers([r["eid"] for r in records])
+            bonus = {eid: row.get("bonus_status") or "none" for eid, row in existing.items()}
+        except Exception as exc:
+            print(f"Bonus statuses unavailable: {exc}", file=sys.stderr)
 
     suffix = period_suffix(span)
-    title = f"Список публикаций в Scopus {period_label(span)}"
-    tg.send(f"📚 <b>Ваши статьи в Scopus {period_label(span)}: {len(records)}</b>\nВысылаю ГОСТ, APA и Excel.")
+    title = f"Список публикаций (Scopus и Белый список) {period_label(span)}"
+    in_scopus_count = sum(1 for r in records if (r.get("source") or "scopus") == "scopus")
+    lines = [f"📚 <b>Ваши статьи {period_label(span)}: {len(records)}</b>",
+             f"В Scopus: {in_scopus_count}, только в Белом списке: {len(records) - in_scopus_count}"]
+    wl = whitelist_line(records)
+    if wl:
+        lines.append(wl)
+    lines.append("Высылаю ГОСТ, APA и Excel.")
+    tg.send("\n".join(lines))
     tg.send_document(f"spisok_GOST_{suffix}.docx", build_docx(records, "ГОСТ 7.0.5", title).getvalue(), "ГОСТ 7.0.5")
     tg.send_document(f"spisok_APA_{suffix}.docx", build_docx(records, "APA", title).getvalue(), "APA 7th")
     xlsx = build_xlsx(
         records,
         extra_columns={
             "Цитирований": [r.get("cited_by_count") if r.get("cited_by_count") is not None else "" for r in records],
-            "Scopus": [scopus_link(r) for r in records],
+            "Ссылка": [scopus_link(r) for r in records],
             "Премия": [BONUS_LABELS.get(bonus.get(r["eid"], "none"), "") for r in records],
         },
     )
@@ -909,6 +1129,9 @@ def author_summary(records: list[dict], profile: dict, span: tuple[int, int] | N
         lines.append("<b>Квартили SCImago:</b> " + ", ".join(
             f"{row['Квартиль']} — {row['Публикаций']}" for row in quartiles
         ))
+    wl = whitelist_line(records)
+    if wl:
+        lines.append(wl)
     areas = [row for row in area_share_rows(records) if row["Область знаний"] != "Не указано"][:5]
     if areas:
         lines.append("<b>Области:</b> " + ", ".join(
@@ -941,6 +1164,8 @@ def author_summary(records: list[dict], profile: dict, span: tuple[int, int] | N
     for rec in recent:
         quartile = rec.get("scimago_quartile")
         tail = f", {quartile}" if quartile in {"Q1", "Q2", "Q3", "Q4"} else ""
+        if rec.get("wl_level"):
+            tail += f", БС {rec['wl_level']}"
         lines.append(
             f'• <a href="{scopus_link(rec)}">{esc(rec.get("title"))}</a> — '
             f"{esc(rec.get('journal'))}, {esc(rec.get('year'))}{tail}"

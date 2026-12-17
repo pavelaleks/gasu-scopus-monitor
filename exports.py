@@ -15,6 +15,33 @@ from report import build_report, top_authors
 from scimago import format_quartile_cell, quartile_share_rows
 from subjects import area_share_rows
 
+try:
+    from whitelist import format_level_cell, in_scopus
+except ImportError:  # справочник Белого списка не обязателен для выгрузок
+    format_level_cell = None
+
+    def in_scopus(record: dict) -> bool:
+        return True
+
+
+def whitelist_cell(record: dict) -> str:
+    if format_level_cell is None or "wl_level" not in record:
+        return ""
+    return format_level_cell(record)
+
+
+def indexing_cell(record: dict) -> str:
+    """«Scopus + БС», «Scopus», «БС» — где учтена статья."""
+    if "wl_level" not in record:
+        return "Scopus" if in_scopus(record) else ""
+    places = []
+    if in_scopus(record):
+        places.append("Scopus")
+    if record.get("wl_level"):
+        places.append("БС")
+    return " + ".join(places) or "—"
+
+
 def normalize_initials(text: str) -> str:
     cleaned = (text or "").replace(".", "").replace("-", " ").strip()
     if not cleaned:
@@ -104,7 +131,9 @@ def records_to_dataframe(records: list[dict]) -> pd.DataFrame:
                 "Авторы": format_authors_gost(rec["authors"]),
                 "Год": rec["year"],
                 "Название": rec["title"],
-                "Квартиль": format_quartile_cell(rec),
+                "Квартиль": format_quartile_cell(rec) if in_scopus(rec) else "",
+                "Белый список": whitelist_cell(rec),
+                "Индексация": indexing_cell(rec),
                 "Журнал": rec["journal"],
                 "Область знаний": rec.get("subject_areas") or "",
                 "Организации": rec.get("affiliation", ""),

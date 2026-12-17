@@ -65,7 +65,12 @@ type Paper = {
   quartile: string | null;
   bonus_status: string;
   first_seen_at: string | null;
+  wl_level?: number | null;
+  wl_level_now?: number | null;
+  source?: string | null;
 };
+
+const PAPER_FIELDS = "eid,scopus_id,doi,title,journal,year,quartile,bonus_status,first_seen_at,wl_level,wl_level_now,source";
 
 async function webhookSecret(): Promise<string> {
   const explicit = Deno.env.get("SCOPUS_BOT_WEBHOOK_SECRET") ?? "";
@@ -77,7 +82,7 @@ async function webhookSecret(): Promise<string> {
 }
 
 const COMMANDS = [
-  { command: "mine", description: "Мои статьи в Scopus" },
+  { command: "mine", description: "Мои статьи: Scopus и Белый список" },
   { command: "bonus", description: "Премия ещё не получена" },
   { command: "add", description: "Добавить сданную статью (DOI)" },
   { command: "pending", description: "Ждут индексации" },
@@ -98,10 +103,27 @@ const json = (body: unknown, status = 200) =>
 const esc = (s: unknown) =>
   String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
+const inScopus = (p: Paper) => (p.source ?? "scopus") === "scopus";
+
 const scopusLink = (p: Paper) =>
-  p.scopus_id
+  !inScopus(p)
+    ? `https://doi.org/${p.doi ?? ""}`
+    : p.scopus_id
     ? `https://www.scopus.com/pages/publications/${p.scopus_id}`
     : `https://www.scopus.com/record/display.uri?eid=${p.eid}&origin=resultslist`;
+
+// «Scopus Q1 · БС 2», «только БС 3», «Scopus Q2 · нет в БС»
+function badges(p: Paper): string {
+  const parts: string[] = [];
+  if (inScopus(p)) parts.push(p.quartile ? `Scopus ${p.quartile}` : "Scopus");
+  if (p.wl_level) {
+    const now = p.wl_level_now && p.wl_level_now !== p.wl_level ? ` (сейчас ${p.wl_level_now})` : "";
+    parts.push(`${inScopus(p) ? "" : "только "}БС ${p.wl_level}${now}`);
+  } else {
+    parts.push("нет в БС");
+  }
+  return parts.join(" · ");
+}
 
 const ruDate = (iso: string | null) =>
   iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}` : "";
@@ -151,11 +173,12 @@ const send = (chatId: number | string, text: string, extra: Record<string, unkno
 const HELP = [
   "<b>Мониторинг Scopus</b>",
   "",
-  "Каждый день проверяю Scopus и пишу, когда появляется ваша статья или статья ГАГУ.",
+  "Каждый день проверяю Scopus и Белый список журналов и пишу, когда появляется ваша статья или статья ГАГУ.",
+  "У каждой статьи два показателя: квартиль Scopus и уровень Белого списка (БС 1 — высший, 4 — низший) на год публикации.",
   "",
   "/mine — мои статьи (можно с годом: /mine 2026)",
   "/bonus — статьи, за которые премия ещё не получена",
-  "/add DOI или название — сданная статья, сообщу когда проиндексируют",
+  "/add DOI или название — сданная статья: проверю журнал в Белом списке и сообщу, когда проиндексирует Scopus",
   "/pending — список ожидания (индексация и привязка к профилю)",
   "/del 3 — убрать №3 из списка ожидания",
   "/list — мои статьи файлами: ГОСТ, APA, Excel (/list 2025, /list 2021-2026)",
@@ -169,13 +192,12 @@ const HELP = [
 ].join("\n");
 
 function paperLine(p: Paper, i: number) {
-  const q = p.quartile ? ` · ${p.quartile}` : "";
-  return `${i}. ${BONUS[p.bonus_status] ?? ""} <a href="${scopusLink(p)}">${esc(p.title)}</a> — ${esc(p.journal)}, ${p.year ?? ""}${q}`;
+  return `${i}. ${BONUS[p.bonus_status] ?? ""} <a href="${scopusLink(p)}">${esc(p.title)}</a> — ${esc(p.journal)}, ${p.year ?? ""} · <i>${badges(p)}</i>`;
 }
 
 async function cmdMine(chatId: number, arg: string) {
   let q = db.from("scopus_papers")
-    .select("eid,scopus_id,doi,title,journal,year,quartile,bonus_status,first_seen_at")
+    .select(PAPER_FIELDS)
     .eq("is_mine", true)
     .order("cover_date", { ascending: false, nullsFirst: false });
   const year = parseInt(arg, 10);
@@ -184,15 +206,21 @@ async function cmdMine(chatId: number, arg: string) {
   if (error) throw error;
   const papers = (data ?? []) as Paper[];
   if (!papers.length) return send(chatId, year ? `За ${year} год статей нет.` : "Пока ни одной статьи в базе.");
-  const lines = [`<b>Мои статьи в Scopus${year ? ` за ${year}` : ""}: ${papers.length}</b>`, ""];
+  const scopus = papers.filter(inScopus).length;
+  const both = papers.filter((p) => inScopus(p) && p.wl_level).length;
+  const lines = [
+    `<b>Мои статьи${year ? ` за ${year}` : ""}: ${papers.length}</b>`,
+    `В Scopus: ${scopus}, в Белом списке: ${papers.filter((p) => p.wl_level).length}, и там и там: ${both}`,
+    "",
+  ];
   papers.forEach((p, i) => lines.push(paperLine(p, i + 1)));
-  lines.push("", "⚪️ премия не подана · 📝 подано · 💰 получена");
+  lines.push("", "⚪️ премия не подана · 📝 подано · 💰 получена", "БС — уровень Белого списка на год публикации (1 — высший)");
   return send(chatId, lines.join("\n"));
 }
 
 async function cmdBonus(chatId: number) {
   const { data, error } = await db.from("scopus_papers")
-    .select("eid,scopus_id,doi,title,journal,year,quartile,bonus_status,first_seen_at")
+    .select(PAPER_FIELDS)
     .eq("is_mine", true)
     .in("bonus_status", ["none", "submitted"])
     .order("cover_date", { ascending: false, nullsFirst: false })
@@ -202,10 +230,9 @@ async function cmdBonus(chatId: number) {
   if (!papers.length) return send(chatId, "🎉 По всем вашим статьям премия получена.");
   await send(chatId, `<b>Премия ещё не получена: ${papers.length}${papers.length === 15 ? "+" : ""}</b>`);
   for (const p of papers) {
-    const q = p.quartile ? ` · ${p.quartile}` : "";
     await send(
       chatId,
-      `${BONUS[p.bonus_status]} <a href="${scopusLink(p)}">${esc(p.title)}</a>\n${esc(p.journal)}, ${p.year ?? ""}${q}\nСтатус: ${BONUS_TEXT[p.bonus_status]}`,
+      `${BONUS[p.bonus_status]} <a href="${scopusLink(p)}">${esc(p.title)}</a>\n${esc(p.journal)}, ${p.year ?? ""}\n${badges(p)}\nСтатус: ${BONUS_TEXT[p.bonus_status]}`,
       { reply_markup: bonusKeyboard(p.eid, p.bonus_status) },
     );
   }
@@ -219,14 +246,15 @@ async function cmdAdd(chatId: number, arg: string) {
   const doi = extractDoi(text);
   if (doi) {
     const { data } = await db.from("scopus_papers")
-      .select("eid,scopus_id,title,bonus_status,is_mine")
+      .select(`${PAPER_FIELDS},is_mine`)
       .ilike("doi", doi)
       .limit(1);
     if (data?.length) {
       const p = data[0] as Paper & { is_mine: boolean };
       const link = `<a href="${scopusLink(p)}">${esc(p.title)}</a>`;
       if (p.is_mine) {
-        return send(chatId, `✅ Эта статья уже в Scopus и в вашем профиле:\n${link}`, {
+        const where = inScopus(p) ? "уже в Scopus и в вашем профиле" : "уже в ваших статьях (вне Scopus)";
+        return send(chatId, `✅ Эта статья ${where}:\n${link}\n${badges(p)}`, {
           reply_markup: bonusKeyboard(p.eid, p.bonus_status),
         });
       }
@@ -253,6 +281,56 @@ async function cmdAdd(chatId: number, arg: string) {
       );
     }
   }
+  // Статья уже вышла (DOI есть в Crossref)? Тогда сразу смотрим журнал в Белом списке.
+  let wlNote = "";
+  if (doi) {
+    const work = await crossrefWork(doi);
+    if (work) {
+      const journal = await findJournal(work.issns, work.journal);
+      const level = journal ? levelForYear(journal, work.year, work.date) : null;
+      if (journal && level) {
+        const eid = await nonScopusEid(doi);
+        const { error } = await db.from("scopus_papers").upsert({
+          eid,
+          doi,
+          title: work.title,
+          journal: work.journal,
+          cover_date: work.date || null,
+          year: work.year,
+          volume: work.volume,
+          issue: work.issue,
+          pages: work.pages,
+          authors: work.authors,
+          issns: work.issns,
+          is_mine: true,
+          is_gasu: false,
+          source: "crossref",
+          wl_level: level,
+          wl_level_now: journal.level_now,
+          wl_title: journal.title,
+          first_seen_at: new Date().toISOString(),
+          notified_at: new Date().toISOString(),
+        }, { onConflict: "eid" });
+        if (error) throw error;
+        const now = journal.level_now && journal.level_now !== level ? ` (сейчас ${journal.level_now})` : "";
+        const scopusPart = journal.in_scopus
+          ? "\n\nЖурнал есть и в Scopus — жду индексации и напишу, когда статья там появится."
+          : "\n\nЖурнала нет в Scopus, поэтому статья учитывается только по Белому списку.";
+        await send(
+          chatId,
+          `📗 <b>Журнал в Белом списке, уровень ${level}${now}</b>\n` +
+            `<a href="https://doi.org/${esc(doi)}">${esc(work.title)}</a>\n${esc(journal.title)}, ${work.year ?? ""}\n\n` +
+            "Добавил в ваши статьи: /mine, /bonus, /list." + scopusPart,
+          { reply_markup: bonusKeyboard(eid, "none") },
+        );
+        if (!journal.in_scopus) return;
+      } else if (journal) {
+        wlNote = `\n📗 Журнал «${esc(journal.title)}» на год публикации не входил в Белый список.`;
+      } else {
+        wlNote = "\n📗 Журнала нет в Белом списке.";
+      }
+    }
+  }
   const { data, error } = await db.from("scopus_watchlist")
     .insert({ query: text, doi: doi || null, title: doi ? null : text })
     .select("id")
@@ -260,9 +338,87 @@ async function cmdAdd(chatId: number, arg: string) {
   if (error) throw error;
   return send(
     chatId,
-    `👀 Добавил в ожидание под №${data.id}.\nПроверяю Scopus каждый день и напишу, как только статья появится.` +
-      (doi ? "" : "\nИщу по названию, поэтому пришлите его точно, как в журнале. DOI надёжнее."),
+    `👀 Добавил в ожидание Scopus под №${data.id}.\nПроверяю Scopus каждый день и напишу, как только статья появится.` +
+      (doi ? "" : "\nИщу по названию, поэтому пришлите его точно, как в журнале. DOI надёжнее.") + wlNote,
   );
+}
+
+type WlJournal = {
+  title: string;
+  levels: Record<string, number>;
+  level_now: number | null;
+  discontinued: string | null;
+  in_scopus: boolean;
+};
+
+const normIssn = (v: string) => v.toUpperCase().replace(/[^0-9X]/g, "");
+
+async function findJournal(issns: string[], title: string): Promise<WlJournal | null> {
+  for (const issn of issns) {
+    const { data } = await db.from("scopus_whitelist")
+      .select("title,levels,level_now,discontinued,in_scopus")
+      .contains("issns", [issn])
+      .limit(1);
+    if (data?.length) return data[0] as WlJournal;
+  }
+  if (title) {
+    const { data } = await db.from("scopus_whitelist")
+      .select("title,levels,level_now,discontinued,in_scopus")
+      .ilike("title", title.replace(/[%_]/g, " "))
+      .limit(1);
+    if (data?.length) return data[0] as WlJournal;
+  }
+  return null;
+}
+
+// Как whitelist.Journal.level_for_year: последний пересмотр не позже года публикации (не раньше 2023).
+function levelForYear(j: WlJournal, year: number | null, pubDate: string): number | null {
+  if (j.discontinued) {
+    const when = pubDate || (year ? `${year}-12-31` : "");
+    if (!when || when >= j.discontinued) return null;
+  }
+  const target = year ? Math.max(year, 2023) : Infinity;
+  const revisions = Object.entries(j.levels).map(([y, l]) => [Number(y), Number(l)]).sort((a, b) => b[0] - a[0]);
+  for (const [revYear, level] of revisions) if (revYear <= target) return level;
+  return null;
+}
+
+// Тот же ключ, что openalex.nonscopus_eid: "wl-" + первые 16 знаков sha1(DOI).
+async function nonScopusEid(doi: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(normalizeDoi(doi)));
+  return "wl-" + Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
+}
+
+async function crossrefWork(doi: string) {
+  try {
+    const res = await fetch(`https://api.crossref.org/works/${encodeURIComponent(doi)}`, {
+      headers: { "User-Agent": "scopus-monitor-bot" },
+    });
+    if (!res.ok) return null;
+    const m = (await res.json())?.message ?? {};
+    const parts: number[] = (m.issued ?? m["published-print"] ?? m["published-online"])?.["date-parts"]?.[0] ?? [];
+    const year = parts[0] ?? null;
+    const date = parts.length === 3 ? `${parts[0]}-${String(parts[1]).padStart(2, "0")}-${String(parts[2]).padStart(2, "0")}` : "";
+    const initials = (given: string) => given.split(/[\s.-]+/).filter(Boolean).map((g) => `${g[0].toUpperCase()}.`).join("");
+    return {
+      title: String(m.title?.[0] ?? "").replace(/\s+/g, " ").trim(),
+      journal: String(m["container-title"]?.[0] ?? ""),
+      issns: [...new Set((m.ISSN ?? []).map(normIssn).filter((i: string) => i.length === 8))] as string[],
+      year,
+      date,
+      volume: m.volume ?? null,
+      issue: m.issue ?? null,
+      pages: m.page ?? null,
+      authors: (m.author ?? [])
+        .map((a: any) => [a.family, initials(a.given ?? "")].filter(Boolean).join(" "))
+        .filter(Boolean)
+        .slice(0, 50)
+        .join(", ") || null,
+    };
+  } catch (err) {
+    console.error("Crossref", err);
+    return null;
+  }
 }
 
 async function cmdPending(chatId: number) {
@@ -298,13 +454,16 @@ async function cmdStats(chatId: number) {
     if (error) throw error;
     return count ?? 0;
   };
-  const [mine, mineYear, gasuYear, none, submitted, paid] = await Promise.all([
+  const [mine, mineYear, gasuYear, none, submitted, paid, mineScopus, mineWl, mineBoth] = await Promise.all([
     count((q) => q.eq("is_mine", true)),
     count((q) => q.eq("is_mine", true).eq("year", year)),
     count((q) => q.eq("is_gasu", true).eq("year", year)),
     count((q) => q.eq("is_mine", true).eq("bonus_status", "none")),
     count((q) => q.eq("is_mine", true).eq("bonus_status", "submitted")),
     count((q) => q.eq("is_mine", true).eq("bonus_status", "paid")),
+    count((q) => q.eq("is_mine", true).eq("source", "scopus")),
+    count((q) => q.eq("is_mine", true).not("wl_level", "is", null)),
+    count((q) => q.eq("is_mine", true).eq("source", "scopus").not("wl_level", "is", null)),
   ]);
   const { count: pending } = await db.from("scopus_watchlist")
     .select("id", { count: "exact", head: true })
@@ -322,7 +481,10 @@ async function cmdStats(chatId: number) {
     [
       "<b>Сводка</b>",
       "",
-      `Мои статьи в Scopus: ${mine} (за ${year}: ${mineYear})`,
+      `Мои статьи: ${mine} (за ${year}: ${mineYear})`,
+      `• в Scopus: ${mineScopus}`,
+      `• в Белом списке: ${mineWl}`,
+      `• и там и там: ${mineBoth}`,
       `Статьи ГАГУ за ${year}: ${gasuYear}`,
       "",
       `⚪️ премия не подана: ${none}`,
@@ -408,7 +570,8 @@ async function cmdAuthor(chatId: number, arg: string) {
 async function onCallback(cb: any) {
   const chatId = cb.message?.chat?.id;
   if (!OWNERS.includes(String(chatId))) return tg("answerCallbackQuery", { callback_query_id: cb.id });
-  const [kind, status, eid] = String(cb.data ?? "").split(":");
+  const [kind, status, ...rest] = String(cb.data ?? "").split(":");
+  const eid = rest.join(":");
   if (kind !== "b" || !(status in BONUS_TEXT) || !eid) {
     return tg("answerCallbackQuery", { callback_query_id: cb.id });
   }

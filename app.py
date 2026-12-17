@@ -1,7 +1,7 @@
 import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -81,7 +81,7 @@ def _reload_local_modules() -> None:
     import importlib
     import sys
 
-    for name in ("gasu", "subjects", "scimago", "report", "rsf", "scopus_client", "exports"):
+    for name in ("gasu", "subjects", "scimago", "whitelist", "report", "rsf", "scopus_client", "exports"):
         module = sys.modules.get(name)
         if module is not None:
             importlib.reload(module)
@@ -115,6 +115,39 @@ except ImportError:
     build_docx, build_xlsx, format_apa, format_gost,
     records_to_dataframe, sort_records_for_bibliography,
 ) = _shared
+
+
+def attach_whitelist_safe(records: list[dict]) -> None:
+    """Уровень Белого списка для каждой статьи; без справочника просто пропускаем."""
+    try:
+        from whitelist import attach_whitelist
+
+        attach_whitelist(records)
+    except Exception:
+        pass
+
+
+def whitelist_version() -> str:
+    try:
+        from whitelist import get_index
+
+        return format_ru_date(date.fromisoformat(get_index().version))
+    except Exception:
+        return ""
+
+
+def whitelist_share_rows(records: list[dict]) -> list[dict]:
+    if not any("wl_level" in rec for rec in records):
+        return []
+    from whitelist import level_share_rows
+
+    return level_share_rows(records)
+
+
+def whitelist_both_count(records: list[dict]) -> int:
+    from whitelist import both_lists_count
+
+    return both_lists_count(records)
 from scimago import (
     attach_scimago,
     format_ru_date,
@@ -802,6 +835,14 @@ def render_report_block(
             with detail_right:
                 if q_rows:
                     st.dataframe(pd.DataFrame(q_rows), hide_index=True, use_container_width=True)
+            wl_rows = whitelist_share_rows(records)
+            if wl_rows:
+                st.markdown("**Белый список: уровни журналов**")
+                st.caption(
+                    f"На год публикации. В Scopus и в Белом списке одновременно: "
+                    f"{whitelist_both_count(records)} из {ru_publications(report.total)}."
+                )
+                st.dataframe(pd.DataFrame(wl_rows), hide_index=True, use_container_width=True)
 
     if university and show_top_authors:
         st.markdown("**Наиболее активные авторы**")
@@ -1078,6 +1119,7 @@ if search_clicked:
         except Exception:
             for rec in records:
                 rec.setdefault("scimago_quartile", "Нет")
+        attach_whitelist_safe(records)
     elif records:
         with st.spinner("Определяем области знаний по журналам Scopus..."):
             try:
@@ -1092,6 +1134,8 @@ if search_clicked:
             except Exception:
                 for rec in records:
                     rec.setdefault("scimago_quartile", "Нет")
+        with st.spinner("Сверяем журналы с Белым списком..."):
+            attach_whitelist_safe(records)
 
     if not records:
         st.session_state.pop("records", None)
@@ -1246,6 +1290,21 @@ elif has_records:
             "останется только первый автор — молодые исследователи в коллективных работах пропадут."
         )
 
+    if any("wl_level" in rec for rec in records_for_list):
+        wl_filter = st.radio(
+            "Белый список",
+            ["Все статьи", "Только из Белого списка", "Уровень 1–2", "Не в Белом списке"],
+            horizontal=True,
+            key="wl_filter",
+            help="Уровень журнала в Белом списке на год публикации статьи (1 — высший, 4 — низший).",
+        )
+        if wl_filter == "Только из Белого списка":
+            records_for_list = [rec for rec in records_for_list if rec.get("wl_level")]
+        elif wl_filter == "Уровень 1–2":
+            records_for_list = [rec for rec in records_for_list if rec.get("wl_level") in (1, 2)]
+        elif wl_filter == "Не в Белом списке":
+            records_for_list = [rec for rec in records_for_list if not rec.get("wl_level")]
+
     df = records_to_dataframe(records_for_list)
     st.dataframe(
         df,
@@ -1255,12 +1314,17 @@ elif has_records:
             "Год": st.column_config.TextColumn("Год", width="small"),
             "Название": st.column_config.TextColumn("Название", width="large"),
             "Квартиль": st.column_config.TextColumn("Квартиль", width="small"),
+            "Белый список": st.column_config.TextColumn("Белый список", width="small"),
+            "Индексация": st.column_config.TextColumn("Индексация", width="small"),
         },
     )
     st.caption(
         "Строки — по фамилии первого автора, у одного автора новые годы сверху. "
         "Квартиль — лучший квартиль журнала в SCImago. "
-        f"Если года статьи ещё нет в рейтинге, в скобках указан год SJR (сейчас до {load_meta().get('max_year') or '—'})."
+        f"Если года статьи ещё нет в рейтинге, в скобках указан год SJR (сейчас до {load_meta().get('max_year') or '—'}). "
+        "Белый список — уровень журнала (1 — высший, 4 — низший) на год публикации статьи; "
+        "«сейчас N» — если с тех пор уровень пересмотрели. «Индексация» показывает, учтена ли статья и в Scopus, и в Белом списке."
+        + (f" Белый список: выгрузка от {whitelist_version()}." if whitelist_version() else "")
     )
 
     format_choice = "ГОСТ 7.0.5"

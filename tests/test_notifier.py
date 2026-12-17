@@ -166,10 +166,24 @@ class FakeDb:
 
     def select(self, table, params):
         if table == "scopus_runs":
-            return [r for r in self.tables["scopus_runs"] if r.get("ok")][:1]
+            runs = [r for r in self.tables["scopus_runs"] if r.get("ok")]
+            if "openalex" in params:
+                runs = [r for r in runs if r.get("openalex")]
+            return runs[:1]
         if table == "scopus_watchlist":
             return [w for w in self.tables["scopus_watchlist"] if not w.get("matched_at")]
+        if table == "scopus_papers":
+            rows = list(self.tables["scopus_papers"].values())
+            if params.get("source") == "neq.scopus":
+                rows = [r for r in rows if r.get("source", "scopus") != "scopus"]
+            if params.get("is_mine") == "eq.true":
+                rows = [r for r in rows if r.get("is_mine")]
+            return [dict(r) for r in rows]
         raise AssertionError(table)
+
+    def delete(self, table, filters):
+        eid = filters["eid"].removeprefix("eq.")
+        self.tables[table].pop(eid, None)
 
     def insert(self, table, rows, *, upsert_on=None, returning=False):
         if table == "scopus_runs":
@@ -187,6 +201,9 @@ class FakeDb:
         return []
 
     def update(self, table, filters, values):
+        if "eid" in filters:
+            self.tables[table][filters["eid"].removeprefix("eq.")].update(values)
+            return
         ident = int(filters["id"].removeprefix("eq."))
         items = self.tables[table]
         next(item for item in items if item["id"] == ident).update(values)
@@ -221,6 +238,8 @@ class RunTests(unittest.TestCase):
             notifier, "Telegram", return_value=self.tg
         ), patch.object(notifier, "fetch_scopus_data", side_effect=self._fetch), patch.object(
             notifier, "attach_quartiles"
+        ), patch.object(notifier, "sync_whitelist"), patch.object(
+            notifier, "fetch_whitelist_mine", side_effect=lambda cfg, recs, span=None: (list(self.scopus.get("wl", [])), True)
         ):
             return notifier.run(self.cfg, today=date(2026, 12, 15))
 
@@ -290,6 +309,45 @@ class RunTests(unittest.TestCase):
         self.assertIn("пока не привязана", self.tg.sent[0][0])
         waiting = [w for w in self.db.tables["scopus_watchlist"] if not w.get("matched_at")]
         self.assertEqual([(w["kind"], w["doi"]) for w in waiting], [("profile", "10.9/new")])
+
+
+    def test_whitelist_paper_outside_scopus_then_indexed(self):
+        self._run()
+        self.tg.sent.clear()
+        self.scopus["wl"] = [rec("wl-abc", title="Russian paper", doi="10.5/x", source="openalex",
+                                 wl_level=2, wl_level_now=2, wl_title="ЖУРНАЛ")]
+        summary = self._run()
+        self.assertEqual(summary["new_whitelist"], 1)
+        self.assertIn("журнале Белого списка", self.tg.sent[0][0])
+        self.assertIn("Белый список: уровень 2", self.tg.sent[0][0])
+        self.assertNotIn(">Scopus<", self.tg.sent[0][0])
+        row = self.db.tables["scopus_papers"]["wl-abc"]
+        self.assertEqual((row["source"], row["wl_level"], row["is_mine"]), ("openalex", 2, True))
+
+        # Через месяц статью проиндексировал Scopus: дубль уходит, статус премии переносится.
+        row["bonus_status"] = "paid"
+        self.scopus["wl"] = []
+        self.scopus["mine"].append(rec("m9", title="Russian paper", doi="10.5/X"))
+        self.tg.sent.clear()
+        self._run()
+        self.assertNotIn("wl-abc", self.db.tables["scopus_papers"])
+        self.assertEqual(self.db.tables["scopus_papers"]["m9"]["bonus_status"], "paid")
+        self.assertTrue(any("Новая ваша статья в Scopus" in t for t, _ in self.tg.sent))
+
+    def test_whitelist_intro_once_without_spam(self):
+        self.scopus["wl"] = []
+        self._run()  # первый запуск: OpenAlex «ответил», это общий bootstrap
+        self.db.tables["scopus_runs"][0]["openalex"] = False  # как будто Белого списка ещё не было
+        self.scopus["wl"] = [rec("wl-old", title="Old paper", doi="10.5/old", source="openalex", wl_level=3)]
+        self.tg.sent.clear()
+        self._run()
+        texts = [t for t, _ in self.tg.sent]
+        self.assertEqual(len(texts), 1)
+        self.assertIn("Подключён Белый список", texts[0])
+        self.assertIn("вне Scopus в журналах Белого списка: 1", texts[0])
+        self.tg.sent.clear()
+        self._run()
+        self.assertEqual(self.tg.sent, [])
 
 
 class ScopusClientTests(unittest.TestCase):

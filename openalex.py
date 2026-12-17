@@ -1,0 +1,136 @@
+"""Статьи автора из OpenAlex по ORCID — чтобы видеть публикации в журналах Белого списка вне Scopus.
+
+OpenAlex бесплатный и без ключа; в нём почти все статьи с DOI (данные Crossref),
+включая российские журналы. Статьи без DOI и без ORCID автора туда часто не попадают.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import time
+
+import requests
+
+API_URL = "https://api.openalex.org/works"
+USER_AGENT = "gasu-scopus-monitor"
+SKIP_TYPES = {"paratext", "erratum", "retraction", "peer-review", "dataset", "other", "grant"}
+SELECT = (
+    "id,doi,title,display_name,publication_year,publication_date,type,primary_location,"
+    "authorships,biblio,cited_by_count"
+)
+
+
+def normalize_doi(value: str) -> str:
+    text = (value or "").strip().lower()
+    for prefix in ("https://doi.org/", "http://doi.org/", "https://dx.doi.org/", "doi.org/", "doi:"):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+    return text.strip().rstrip(".,;")
+
+
+def nonscopus_eid(doi: str = "", openalex_id: str = "") -> str:
+    """Ключ статьи вне Scopus. По DOI — одинаковый у OpenAlex и у /add (бот считает так же).
+
+    Короткий и без двоеточий: он попадает в callback_data кнопок Telegram (до 64 байт).
+    """
+    doi = normalize_doi(doi)
+    if doi:
+        return "wl-" + hashlib.sha1(doi.encode("utf-8")).hexdigest()[:16]
+    work = (openalex_id or "").rsplit("/", 1)[-1]
+    return f"wl-oa-{work}" if work else ""
+
+
+def _author(authorship: dict) -> dict:
+    author = authorship.get("author") or {}
+    name = " ".join((author.get("display_name") or authorship.get("raw_author_name") or "").split())
+    parts = name.split(" ")
+    surname = parts[-1] if parts else ""
+    given = " ".join(parts[:-1])
+    orcid = (author.get("orcid") or "").rsplit("/", 1)[-1]
+    return {"surname": surname, "given": given, "initials": "", "orcid": orcid, "authid": ""}
+
+
+def work_to_record(work: dict) -> dict:
+    location = work.get("primary_location") or {}
+    source = location.get("source") or {}
+    issns = [i.replace("-", "").upper() for i in (source.get("issn") or []) if i]
+    if not issns and source.get("issn_l"):
+        issns = [source["issn_l"].replace("-", "").upper()]
+    biblio = work.get("biblio") or {}
+    first, last = biblio.get("first_page") or "", biblio.get("last_page") or ""
+    pages = f"{first}-{last}" if first and last and first != last else first
+    doi = normalize_doi(work.get("doi") or "")
+    return {
+        "eid": nonscopus_eid(doi, work.get("id") or ""),
+        "scopus_id": "",
+        "openalex_id": (work.get("id") or "").rsplit("/", 1)[-1],
+        "source": "openalex",
+        "doi": doi,
+        "title": " ".join((work.get("title") or work.get("display_name") or "").split()),
+        "journal": source.get("display_name") or "",
+        "year": str(work.get("publication_year") or ""),
+        "cover_date": work.get("publication_date") or "",
+        "volume": biblio.get("volume") or "",
+        "issue": biblio.get("issue") or "",
+        "pages": pages,
+        "authors": [_author(a) for a in work.get("authorships") or []],
+        "author_count": len(work.get("authorships") or []),
+        "affiliation": "",
+        "issns": issns,
+        "cited_by_count": work.get("cited_by_count"),
+        "type": work.get("type") or "",
+    }
+
+
+def _get(params: dict) -> dict:
+    last_error = None
+    for attempt in range(3):
+        try:
+            response = requests.get(API_URL, params=params, headers={"User-Agent": USER_AGENT}, timeout=60)
+            if response.status_code == 429:
+                time.sleep(2 * (attempt + 1))
+                continue
+            response.raise_for_status()
+            return response.json()
+        except requests.RequestException as exc:
+            last_error = exc
+            time.sleep(1.5 * (attempt + 1))
+    raise RuntimeError(f"OpenAlex недоступен: {last_error}")
+
+
+def fetch_works_by_orcid(orcid: str, span: tuple[int, int] | None = None, limit: int = 2000) -> list[dict]:
+    orcid = (orcid or "").strip().rsplit("/", 1)[-1]
+    if not orcid:
+        return []
+    filters = [f"author.orcid:https://orcid.org/{orcid}"]
+    if span:
+        filters.append(f"publication_year:{span[0]}-{span[1]}")
+    records: list[dict] = []
+    cursor = "*"
+    while cursor and len(records) < limit:
+        payload = _get({"filter": ",".join(filters), "per-page": 200, "cursor": cursor, "select": SELECT})
+        for work in payload.get("results") or []:
+            if (work.get("type") or "") in SKIP_TYPES:
+                continue
+            records.append(work_to_record(work))
+        cursor = (payload.get("meta") or {}).get("next_cursor")
+        if not payload.get("results"):
+            break
+    return records
+
+
+def whitelist_only(records: list[dict], scopus_records: list[dict]) -> list[dict]:
+    """Статьи из журналов Белого списка (уровень на год публикации есть), которых нет среди Scopus-статей."""
+    scopus_dois = {normalize_doi(r.get("doi") or "") for r in scopus_records} - {""}
+    scopus_titles = {" ".join((r.get("title") or "").casefold().split()) for r in scopus_records} - {""}
+    keep, seen = [], set()
+    for rec in records:
+        if not rec.get("wl_level") or not rec.get("eid") or rec["eid"] in seen:
+            continue
+        if rec.get("doi") and rec["doi"] in scopus_dois:
+            continue
+        if " ".join((rec.get("title") or "").casefold().split()) in scopus_titles:
+            continue
+        seen.add(rec["eid"])
+        keep.append(rec)
+    return keep

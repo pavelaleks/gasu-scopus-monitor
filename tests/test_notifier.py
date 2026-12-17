@@ -561,3 +561,23 @@ class AuthorTaskTests(TaskTests):
         with self._patches():
             self.assertEqual(notifier.run_author(self.cfg, today=date(2026, 12, 15)), 0)
         self.assertIn("ORCID", self.tg.sent[0][0])
+
+
+class SupabaseRetryTests(unittest.TestCase):
+    def test_retries_cloudflare_html_then_succeeds(self):
+        class Resp:
+            def __init__(self, code, text=""):
+                self.status_code, self.text, self.headers = code, text, {}
+
+        calls = iter([Resp(409, "<!doctype html>DNS resolution error"), Resp(201)])
+        with patch.object(notifier.time, "sleep"):
+            response = notifier.Supabase._retry(lambda: next(calls))
+        self.assertEqual(response.status_code, 201)
+
+    def test_real_conflict_is_not_retried(self):
+        class Resp:
+            status_code, text, headers = 409, '{"code":"23505"}', {}
+
+        seen = []
+        response = notifier.Supabase._retry(lambda: seen.append(1) or Resp())
+        self.assertEqual((response.status_code, len(seen)), (409, 1))

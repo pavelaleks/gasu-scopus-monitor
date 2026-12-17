@@ -31,6 +31,7 @@ import json
 import os
 import re
 import sys
+import time
 import traceback
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
@@ -513,6 +514,33 @@ class Supabase:
             raise RuntimeError(f"Supabase {response.status_code}: {response.text[:500]}")
         return response
 
+    @staticmethod
+    def _retry(call, attempts: int = 4):
+        """Повтор при сбоях сети и шлюза (Cloudflare отвечает HTML-страницей ошибки)."""
+        for attempt in range(attempts):
+            try:
+                response = call()
+            except requests.RequestException:
+                if attempt == attempts - 1:
+                    raise
+            else:
+                transient = response.status_code >= 500 or (
+                    response.status_code >= 400 and response.text.lstrip().startswith("<")
+                )
+                if not transient or attempt == attempts - 1:
+                    return response
+            time.sleep(2 * (attempt + 1))
+
+    def count(self, table: str, filters: dict) -> int:
+        response = self._retry(lambda: requests.head(
+            f"{self.base}/{table}",
+            headers={**self.headers, "Prefer": "count=exact"},
+            params={**filters, "select": "*"},
+            timeout=60,
+        ))
+        self._check(response)
+        return int((response.headers.get("Content-Range") or "*/0").rsplit("/", 1)[-1] or 0)
+
     def select(self, table: str, params: dict) -> list[dict]:
         response = requests.get(f"{self.base}/{table}", headers=self.headers, params=params, timeout=60)
         return self._check(response).json()
@@ -528,12 +556,9 @@ class Supabase:
         headers = {**self.headers, "Prefer": ",".join(prefer)}
         result = []
         for start in range(0, len(rows), 200):
-            response = requests.post(
-                f"{self.base}/{table}",
-                headers=headers,
-                params=params,
-                data=json.dumps(rows[start : start + 200], ensure_ascii=False),
-                timeout=60,
+            body = json.dumps(rows[start : start + 200], ensure_ascii=False)
+            response = self._retry(
+                lambda: requests.post(f"{self.base}/{table}", headers=headers, params=params, data=body, timeout=60)
             )
             self._check(response)
             if returning:
@@ -671,8 +696,6 @@ def sync_whitelist(db) -> int:
     index = get_index()
     if not index.version:
         return 0
-    if db.select("scopus_whitelist", {"select": "key", "version": f"eq.{index.version}", "limit": "1"}):
-        return 0
     rows: dict[str, dict] = {}
     for journal in index.journals:
         issns = [normalize_issn(i) for i in journal.issns if normalize_issn(i)]
@@ -690,6 +713,9 @@ def sync_whitelist(db) -> int:
             "in_scopus": journal.in_scopus,
             "version": index.version,
         }
+    # Копия полная, только если загружены все журналы этой версии (загрузку мог прервать сбой сети).
+    if db.count("scopus_whitelist", {"version": f"eq.{index.version}"}) == len(rows):
+        return 0
     db.insert("scopus_whitelist", list(rows.values()), upsert_on="key")
     db.delete("scopus_whitelist", {"version": f"neq.{index.version}"})
     print(f"Whitelist synced: {len(rows)} journals, version {index.version}")

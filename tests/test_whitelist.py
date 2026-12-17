@@ -150,8 +150,8 @@ class NotifierWhitelistTests(unittest.TestCase):
             def __init__(self, has_version):
                 self.has_version, self.inserted, self.deleted = has_version, [], []
 
-            def select(self, table, params):
-                return [{"key": "x"}] if self.has_version else []
+            def count(self, table, filters):
+                return 1 if self.has_version else 0
 
             def insert(self, table, rows, upsert_on=None):
                 self.inserted += rows

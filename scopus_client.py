@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -208,8 +209,54 @@ def fetch_crossref_authors(doi: str) -> list[dict]:
         return []
 
 
+_NAME_SCRIPT_OK = re.compile(r"^[A-Za-zÀ-ɏЀ-ӿ .'’\-]+$")
+
+
+def parse_openalex_authors(payload: dict) -> list[dict]:
+    """Авторы из OpenAlex, только если все имена латиницей или кириллицей (для ГОСТ и APA)."""
+    authors = []
+    for item in (payload or {}).get("authorships") or []:
+        author = item.get("author") or {}
+        name = " ".join((author.get("display_name") or item.get("raw_author_name") or "").split())
+        if not name or not _NAME_SCRIPT_OK.match(name):
+            return []  # имя вязью или иероглифами — такой список в библиографию не годится
+        parts = name.split(" ")
+        authors.append({
+            "surname": parts[-1],
+            "given": " ".join(parts[:-1]),
+            "initials": "",
+            "orcid": (author.get("orcid") or "").rsplit("/", 1)[-1],
+            "authid": "",
+        })
+    return authors
+
+
+def fetch_openalex_authors(doi: str) -> list[dict]:
+    """OpenAlex по DOI: когда статьи нет в Crossref (например, DOI зарегистрирован не там)."""
+    ident = (doi or "").strip().lower()
+    for prefix in ("https://doi.org/", "http://doi.org/", "https://dx.doi.org/", "http://dx.doi.org/", "doi:"):
+        ident = ident.removeprefix(prefix)
+    if not ident.startswith("10."):
+        return []
+    try:
+        response = requests.get(
+            f"https://api.openalex.org/works/doi:{ident}",
+            params={"select": "authorships"},
+            headers={"User-Agent": "gasu-scopus-monitor"},
+            timeout=20,
+        )
+    except requests.RequestException:
+        return []
+    if response.status_code != 200:
+        return []
+    try:
+        return parse_openalex_authors(response.json())
+    except Exception:
+        return []
+
+
 def enrich_record_authors(records: list[dict], api_key: str) -> int:
-    """Полный список авторов: Abstract Retrieval, иначе Crossref по DOI."""
+    """Полный список авторов: Abstract Retrieval, иначе Crossref по DOI, иначе OpenAlex."""
     updated = 0
     todo = [rec for rec in records if needs_author_enrichment(rec)]
     abstract_ok = bool(api_key) and bool(todo)
@@ -250,6 +297,19 @@ def enrich_record_authors(records: list[dict], api_key: str) -> int:
                 except Exception:
                     extra = []
                 if extra:
+                    rec["authors"] = merge_author_lists(rec.get("authors") or [], extra)
+                    updated += 1
+    leftover = [rec for rec in leftover if authors_look_truncated(rec)]
+    if leftover:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = {pool.submit(fetch_openalex_authors, rec.get("doi") or ""): rec for rec in leftover}
+            for fut in as_completed(futures):
+                rec = futures[fut]
+                try:
+                    extra = fut.result() or []
+                except Exception:
+                    extra = []
+                if len(extra) > len(rec.get("authors") or []):
                     rec["authors"] = merge_author_lists(rec.get("authors") or [], extra)
                     updated += 1
     return updated

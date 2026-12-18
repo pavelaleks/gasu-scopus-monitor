@@ -748,6 +748,7 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
                 replaced.append((row, match))
         wl_mine = [rec for rec in wl_mine if rec["eid"] not in {row["eid"] for row, _ in replaced}]
         replaced_eids = {match["eid"] for _, match in replaced}
+        complete_my_authors([*mine, *wl_mine], cfg)
 
         eids = sorted({rec["eid"] for rec in [*mine, *gasu, *wl_mine] if rec.get("eid")})
         existing = db.existing_papers(eids)
@@ -838,6 +839,62 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
         raise
 
 
+def _surname_key(author: dict) -> str:
+    return (author.get("surname") or "").strip().casefold()
+
+
+def owner_author(records: list[dict], scopus_id: str, orcid: str) -> dict | None:
+    """Как вы записаны в своих статьях: по Author ID или ORCID, иначе самая частая фамилия."""
+    orcid = normalize_orcid(orcid) if orcid else ""
+    counts: dict[str, int] = {}
+    best: dict[str, dict] = {}
+    for rec in records:
+        seen = set()
+        for author in rec.get("authors") or []:
+            if (scopus_id and author.get("authid") == scopus_id) or (orcid and author.get("orcid") == orcid):
+                return author
+            key = _surname_key(author)
+            if key and key not in seen:
+                seen.add(key)
+                counts[key] = counts.get(key, 0) + 1
+                # Полнее всего — запись с инициалами или именем.
+                prior = best.get(key)
+                if prior is None or len(author_display_name(author)) > len(author_display_name(prior)):
+                    best[key] = author
+    if not counts:
+        return None
+    key, hits = max(counts.items(), key=lambda kv: kv[1])
+    # Фамилия должна встречаться хотя бы в половине статей, иначе это не владелец.
+    return best[key] if hits * 2 >= len(records) and hits >= 2 else None
+
+
+def ensure_owner_in_authors(records: list[dict], scopus_id: str, orcid: str) -> int:
+    """Ваши статьи без вас в списке авторов (источник отдал не всех): добавляет вас в конец."""
+    owner = owner_author(records, scopus_id, orcid)
+    if owner is None:
+        return 0
+    key = _surname_key(owner)
+    added = 0
+    for rec in records:
+        authors = rec.get("authors") or []
+        if any(_surname_key(a) == key for a in authors):
+            continue
+        rec["authors"] = [*authors, {k: owner.get(k, "") for k in ("surname", "given", "initials", "orcid", "authid")}]
+        if isinstance(rec.get("author_count"), int) and rec["author_count"] < len(rec["authors"]):
+            rec["author_count"] = len(rec["authors"])
+        added += 1
+    return added
+
+
+def complete_my_authors(records: list[dict], cfg: "Config") -> None:
+    """Полные списки авторов ваших статей (Scopus в поиске отдаёт только первого)."""
+    try:
+        enrich_record_authors(records, cfg.scopus_key)
+    except Exception as exc:
+        print(f"Author enrichment failed: {exc}", file=sys.stderr)
+    ensure_owner_in_authors(records, cfg.my_scopus_id, cfg.my_orcid)
+
+
 def prepare_records(records: list[dict], scopus_key: str) -> None:
     """Полные списки авторов, квартили и области знаний — как в приложении."""
     try:
@@ -907,6 +964,7 @@ def run_list(cfg: Config, *, today: date | None = None) -> int:
         records = [*records, *whitelist_only(extra, records)]
         if kind == "wl":
             records = [r for r in records if r.get("wl_level")]
+    ensure_owner_in_authors(records, cfg.my_scopus_id, cfg.my_orcid)
     records = sort_records_for_bibliography(records)
 
     what = {"scopus": "в Scopus", "wl": "в журналах Белого списка", "": "в Scopus и в Белом списке"}[kind]

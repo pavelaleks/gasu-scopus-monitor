@@ -194,7 +194,7 @@ class RunTests(unittest.TestCase):
             notifier, "Telegram", return_value=self.tg
         ), patch.object(notifier, "fetch_scopus_data", side_effect=self._fetch), patch.object(
             notifier, "attach_quartiles"
-        ), patch.object(notifier, "sync_whitelist"), patch.object(
+        ), patch.object(notifier, "sync_whitelist"), patch.object(notifier, "enrich_record_authors"), patch.object(
             notifier, "fetch_whitelist_mine", side_effect=lambda cfg, recs, span=None: (list(self.scopus.get("wl", [])), True)
         ):
             return notifier.run(self.cfg, today=date(2026, 12, 15))
@@ -517,3 +517,30 @@ class SupabaseRetryTests(unittest.TestCase):
         seen = []
         response = notifier.Supabase._retry(lambda: seen.append(1) or Resp())
         self.assertEqual((response.status_code, len(seen)), (409, 1))
+
+
+class OwnerAuthorTests(unittest.TestCase):
+    def test_owner_added_when_source_lists_only_coauthor(self):
+        me = {"surname": "Alekseev", "initials": "P.V.", "given": "Pavel"}
+        records = [
+            rec("a", authors=[me]),
+            rec("b", authors=[dict(me), {"surname": "Ivanova", "initials": "A."}]),
+            rec("c", authors=[{"surname": "Karimi-Motahhar", "initials": "J."}], author_count=1),
+        ]
+        self.assertEqual(notifier.ensure_owner_in_authors(records, "", ""), 1)
+        self.assertEqual([a["surname"] for a in records[2]["authors"]], ["Karimi-Motahhar", "Alekseev"])
+        self.assertEqual(records[2]["authors"][1]["given"], "Pavel")
+        self.assertEqual(records[2]["author_count"], 2)
+        self.assertEqual(notifier.ensure_owner_in_authors(records, "", ""), 0)
+
+    def test_owner_found_by_author_id_even_if_rare(self):
+        me = {"surname": "Alekseev", "initials": "P.", "authid": "58102647800"}
+        records = [rec("a", authors=[{"surname": "Smith", "initials": "J."}, me]),
+                   rec("b", authors=[{"surname": "Smith", "initials": "J."}]),
+                   rec("c", authors=[{"surname": "Smith", "initials": "J."}])]
+        notifier.ensure_owner_in_authors(records, "58102647800", "")
+        self.assertEqual([a["surname"] for a in records[1]["authors"]], ["Smith", "Alekseev"])
+
+    def test_no_guess_without_clear_owner(self):
+        records = [rec("a", authors=[{"surname": "Smith"}]), rec("b", authors=[{"surname": "Jones"}])]
+        self.assertEqual(notifier.ensure_owner_in_authors(records, "", ""), 0)

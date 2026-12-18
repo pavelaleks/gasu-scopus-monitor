@@ -187,3 +187,16 @@ class CrossrefTests(unittest.TestCase):
         self.assertEqual(record["authors"][0]["orcid"], "0000-0003-3680-1785")
         merged = merge_by_doi([dict(record, source="openalex")], [record])
         self.assertEqual([r["source"] for r in merged], ["openalex"])
+
+
+class OpenAlexAuthorsTests(unittest.TestCase):
+    def test_latin_and_cyrillic_names_only(self):
+        from scopus_client import parse_openalex_authors
+
+        latin = {"authorships": [{"author": {"display_name": "Pavel V. Alekseev", "orcid": "https://orcid.org/0000-0003-3680-1785"}},
+                                 {"author": {"display_name": "Анна Иванова"}}]}
+        authors = parse_openalex_authors(latin)
+        self.assertEqual([(a["surname"], a["given"]) for a in authors], [("Alekseev", "Pavel V."), ("Иванова", "Анна")])
+        self.assertEqual(authors[0]["orcid"], "0000-0003-3680-1785")
+        persian = {"authorships": [{"author": {"display_name": "مرضیه یحیی پور"}}, {"author": {"display_name": "Pavel Alekseev"}}]}
+        self.assertEqual(parse_openalex_authors(persian), [])

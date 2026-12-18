@@ -200,7 +200,7 @@ def attach_whitelist(records: list[dict], index: WhitelistIndex | None = None) -
     for rec in records:
         journal = lookup.find(rec.get("issns") or [], rec.get("journal") or "")
         if journal is None:
-            rec.update(wl_level=None, wl_level_now=None, wl_title="", wl_state="")
+            rec.update(wl_level=None, wl_level_now=None, wl_title="", wl_state="", wl_in_scopus=None)
             continue
         pub_date = str(rec.get("cover_date") or "")[:10]
         rec.update(
@@ -208,6 +208,7 @@ def attach_whitelist(records: list[dict], index: WhitelistIndex | None = None) -
             wl_level_now=journal.current_level(),
             wl_title=journal.display_title,
             wl_state="discontinued" if journal.discontinued else journal.state,
+            wl_in_scopus=journal.in_scopus,
         )
 
 

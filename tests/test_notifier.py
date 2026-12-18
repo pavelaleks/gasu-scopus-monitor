@@ -37,42 +37,6 @@ class QueryTests(unittest.TestCase):
         self.assertEqual(notifier.extract_doi("see doi:10.5555/xyz-1 please"), "10.5555/xyz-1")
         self.assertEqual(notifier.extract_doi("no doi here"), "")
 
-    def test_watch_queries(self):
-        self.assertEqual(notifier.watch_item_query({"doi": "10.1/x"}), 'DOI("10.1/x")')
-        self.assertEqual(
-            notifier.watch_item_query({"title": 'Flora of "Altai" mountains'}),
-            'TITLE("Flora of Altai mountains")',
-        )
-        self.assertEqual(notifier.watch_item_query({"title": "short"}), "")
-
-
-class WatchMatchTests(unittest.TestCase):
-    def test_doi_match_is_exact(self):
-        item = {"doi": "10.1/ABC"}
-        self.assertTrue(notifier.watch_item_matches(item, rec("e1", doi="10.1/abc")))
-        self.assertFalse(notifier.watch_item_matches(item, rec("e1", doi="10.1/abcd")))
-
-    def test_title_match_ignores_case_and_punctuation(self):
-        item = {"title": "Ethnic identity of the Altai people: a survey"}
-        self.assertTrue(notifier.watch_item_matches(item, rec("e1", title="Ethnic Identity of the Altai People — A Survey")))
-        self.assertFalse(notifier.watch_item_matches(item, rec("e1", title="Ethnic identity")))
-
-    def test_search_watchlist_prefers_known_records(self):
-        item = {"id": 1, "doi": "10.1/abc"}
-        known = [rec("e1", doi="10.1/abc")]
-        with patch.object(notifier, "fetch_scopus_data") as fetch:
-            matches = notifier.search_watchlist([item], known, "key")
-        fetch.assert_not_called()
-        self.assertEqual(matches[0][1]["eid"], "e1")
-
-    def test_search_watchlist_queries_scopus_for_unknown(self):
-        item = {"id": 2, "doi": "10.1/zzz"}
-        with patch.object(notifier, "fetch_scopus_data", return_value=[rec("e9", doi="10.1/zzz")]) as fetch:
-            matches = notifier.search_watchlist([item], [], "key")
-        fetch.assert_called_once_with('DOI("10.1/zzz")', "key", 10)
-        self.assertEqual(matches[0][1]["eid"], "e9")
-
-
 class PlanTests(unittest.TestCase):
     NOW = "2026-12-15T02:17:00+00:00"
 
@@ -133,14 +97,6 @@ class MessageTests(unittest.TestCase):
         self.assertIn("A &lt;b&gt; &amp; C", text)
         self.assertIn("Квартиль SCImago: Q2", text)
         self.assertIn('href="https://doi.org/10.1/x"', text)
-
-    def test_bonus_keyboard_follows_status(self):
-        labels = lambda status: [b["text"] for b in notifier.bonus_keyboard("e", status)["inline_keyboard"][0]]
-        self.assertEqual(len(labels("none")), 2)
-        self.assertEqual(len(labels("submitted")), 2)
-        self.assertEqual(len(labels("paid")), 1)
-        data = notifier.bonus_keyboard("2-s2.0-85212345678")["inline_keyboard"][0][0]["callback_data"]
-        self.assertLessEqual(len(data.encode()), 64)
 
     def test_digest_is_limited(self):
         records = [rec(f"e{i}", title=f"Paper {i}") for i in range(40)]
@@ -243,7 +199,7 @@ class RunTests(unittest.TestCase):
         ):
             return notifier.run(self.cfg, today=date(2026, 12, 15))
 
-    def test_first_run_then_new_papers_then_watchlist(self):
+    def test_first_run_then_new_papers(self):
         self._run()
         self.assertEqual(len(self.tg.sent), 1)
         self.assertIn("подключён", self.tg.sent[0][0])
@@ -258,58 +214,11 @@ class RunTests(unittest.TestCase):
         self.assertTrue(any("Новая ваша статья" in t and "Fresh paper" in t for t in texts))
         self.assertTrue(any("Новые статьи ГАГУ" in t and "Colleague paper" in t for t in texts))
         self.assertIsNotNone(self.db.tables["scopus_papers"]["m2"]["first_seen_at"])
-
-        self.tg.sent.clear()
-        self.db.tables["scopus_watchlist"].append(
-            {"id": 7, "query": "10.9/new", "doi": "10.9/new", "title": None, "added_at": "2026-10-01T00:00:00+00:00"}
-        )
-        self.scopus["doi"] = [rec("w1", title="Submitted paper", doi="10.9/new")]
-        summary = self._run()
-        self.assertEqual(summary["watch_matched"], 1)
-        self.assertEqual(len(self.tg.sent), 1)
-        self.assertIn("Проиндексирована", self.tg.sent[0][0])
-        self.assertIn("Ждали 75 дн.", self.tg.sent[0][0])
-        self.assertTrue(self.db.tables["scopus_papers"]["w1"]["is_mine"])
-        self.assertEqual(self.db.tables["scopus_watchlist"][0]["matched_eid"], "w1")
+        self.assertTrue(all(kb is None for _, kb in self.tg.sent))  # кнопок премии больше нет
 
         self.tg.sent.clear()
         self._run()
         self.assertEqual(self.tg.sent, [])
-
-
-    def test_profile_wait_reports_when_scopus_links_paper(self):
-        self._run()
-        # Статья уже в Scopus (как статья ГАГУ), но к профилю не привязана.
-        self.scopus["gasu"] = [rec("g1", doi="10.22059/jor.1")]
-        self.db.tables["scopus_watchlist"].append({
-            "id": 8, "query": "10.22059/jor.1", "doi": "10.22059/jor.1", "title": None,
-            "kind": "profile", "added_at": "2026-12-01T00:00:00+00:00",
-        })
-        self.tg.sent.clear()
-        self._run()
-        self.assertEqual(self.tg.sent, [])
-        self.assertFalse(self.db.tables["scopus_papers"]["g1"]["is_mine"])
-
-        self.scopus["mine"].append(rec("g1", doi="10.22059/jor.1"))
-        summary = self._run()
-        self.assertEqual(summary["watch_matched"], 1)
-        self.assertEqual(len(self.tg.sent), 1)
-        self.assertIn("привязал статью к вашему профилю", self.tg.sent[0][0])
-        self.assertIn("Ждали 14 дн.", self.tg.sent[0][0])
-        self.assertTrue(self.db.tables["scopus_papers"]["g1"]["is_mine"])
-
-    def test_indexed_but_unlinked_paper_gets_profile_wait(self):
-        self._run()
-        self.db.tables["scopus_watchlist"].append(
-            {"id": 7, "query": "10.9/new", "doi": "10.9/new", "title": None, "added_at": "2026-12-01T00:00:00+00:00"}
-        )
-        self.scopus["doi"] = [rec("w1", title="Submitted paper", doi="10.9/new")]
-        self.tg.sent.clear()
-        self._run()
-        self.assertIn("пока не привязана", self.tg.sent[0][0])
-        waiting = [w for w in self.db.tables["scopus_watchlist"] if not w.get("matched_at")]
-        self.assertEqual([(w["kind"], w["doi"]) for w in waiting], [("profile", "10.9/new")])
-
 
     def test_whitelist_paper_outside_scopus_then_indexed(self):
         self._run()
@@ -324,15 +233,25 @@ class RunTests(unittest.TestCase):
         row = self.db.tables["scopus_papers"]["wl-abc"]
         self.assertEqual((row["source"], row["wl_level"], row["is_mine"]), ("openalex", 2, True))
 
-        # Через месяц статью проиндексировал Scopus: дубль уходит, статус премии переносится.
-        row["bonus_status"] = "paid"
+        # Через месяц статью проиндексировал Scopus: дубль уходит.
         self.scopus["wl"] = []
         self.scopus["mine"].append(rec("m9", title="Russian paper", doi="10.5/X"))
         self.tg.sent.clear()
         self._run()
         self.assertNotIn("wl-abc", self.db.tables["scopus_papers"])
-        self.assertEqual(self.db.tables["scopus_papers"]["m9"]["bonus_status"], "paid")
-        self.assertTrue(any("Новая ваша статья в Scopus" in t for t, _ in self.tg.sent))
+        self.assertTrue(self.db.tables["scopus_papers"]["m9"]["is_mine"])
+        self.assertEqual(len(self.tg.sent), 1)
+        self.assertIn("из Белого списка появилась в Scopus", self.tg.sent[0][0])
+
+    def test_old_whitelist_papers_are_grouped(self):
+        self._run()
+        self.tg.sent.clear()
+        self.scopus["wl"] = [rec(f"wl-o{i}", title=f"Old {i}", doi=f"10.1/o{i}", year="2019", source="openalex",
+                                 wl_level=3) for i in range(3)]
+        self._run()
+        texts = [t for t, _ in self.tg.sent]
+        self.assertEqual(len(texts), 1)
+        self.assertIn("Нашёл ещё 3", texts[0])
 
     def test_whitelist_intro_once_without_spam(self):
         self.scopus["wl"] = []
@@ -490,7 +409,7 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(count, 2)
         self.assertIn("PUBYEAR > 2024 AND PUBYEAR < 2027", self.queries[0])
         names = [name for name, _, _ in self.tg.docs]
-        self.assertEqual(names, ["spisok_GOST_2025-2026.docx", "spisok_APA_2025-2026.docx", "spisok_Scopus_2025-2026.xlsx"])
+        self.assertEqual(names, ["spisok_GOST_2025-2026.docx", "spisok_APA_2025-2026.docx", "spisok_2025-2026.xlsx"])
 
         from io import BytesIO
 
@@ -500,7 +419,24 @@ class TaskTests(unittest.TestCase):
         gost = "\n".join(p.text for p in Document(BytesIO(self.tg.docs[0][1])).paragraphs)
         self.assertIn("Alekseev P., Ivanova A. Second // Journal. 2026. Т. 5. № 2. С. 10-20.", gost)
         sheet = pd.read_excel(BytesIO(self.tg.docs[2][1]), sheet_name="Scopus")
-        self.assertIn("💰 премия получена", list(sheet["Премия"]))
+        self.assertNotIn("Премия", sheet.columns)
+
+    def test_list_filters_scopus_and_whitelist(self):
+        self.assertEqual(notifier.parse_list_args("wl 2025"), ("wl", "2025"))
+        self.assertEqual(notifier.parse_list_args("Скопус"), ("scopus", ""))
+        self.assertEqual(notifier.parse_list_args("2021-2026"), ("", "2021-2026"))
+        wl = [rec("wl-1", title="Russian", doi="10.9/r", source="openalex", wl_level=2,
+                  volume="", issue="", pages="")]
+        self.cfg.task_args = "scopus"
+        with self._patches(), patch.object(notifier, "fetch_whitelist_mine", return_value=(wl, True)) as fetch:
+            self.assertEqual(notifier.run_list(self.cfg, today=date(2026, 12, 15)), 2)
+        fetch.assert_not_called()
+        self.assertEqual(self.tg.docs[0][0], "spisok_GOST_Scopus_vse_gody.docx")
+        self.tg.docs.clear()
+        self.cfg.task_args = "wl"
+        with self._patches(), patch.object(notifier, "fetch_whitelist_mine", return_value=(wl, True)):
+            self.assertEqual(notifier.run_list(self.cfg, today=date(2026, 12, 15)), 1)  # у Scopus-статей уровня нет
+        self.assertTrue(any("в журналах Белого списка" in t for t, _ in self.tg.sent))
 
     def test_list_rejects_bad_period(self):
         self.cfg.task_args = "когда-нибудь"

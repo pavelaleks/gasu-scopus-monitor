@@ -134,3 +134,102 @@ def whitelist_only(records: list[dict], scopus_records: list[dict]) -> list[dict
         seen.add(rec["eid"])
         keep.append(rec)
     return keep
+
+
+# ---------------------------------------------------------------- Crossref
+# DOI появляется в Crossref в день выхода статьи (OpenAlex подтягивает его с задержкой),
+# поэтому выход статьи проверяем здесь.
+
+CROSSREF_URL = "https://api.crossref.org/works"
+
+
+def _date_parts(message: dict) -> list[int]:
+    for key in ("issued", "published-print", "published-online", "published"):  # как в боте
+        parts = ((message.get(key) or {}).get("date-parts") or [[]])[0] or []
+        if parts and parts[0]:
+            return [int(p) for p in parts if p]
+    return []
+
+
+def crossref_to_record(message: dict) -> dict:
+    """Запись Crossref (works/{doi}) → запись в том же формате, что work_to_record."""
+    doi = normalize_doi(message.get("DOI") or "")
+    parts = _date_parts(message)
+    cover_date = "-".join(f"{p:02d}" if i else str(p) for i, p in enumerate(parts)) if len(parts) == 3 else ""
+    authors = []
+    for author in message.get("author") or []:
+        surname = " ".join((author.get("family") or author.get("name") or "").split())
+        given = " ".join((author.get("given") or "").split())
+        orcid = (author.get("ORCID") or "").rsplit("/", 1)[-1]
+        if surname:
+            authors.append({"surname": surname, "given": given, "initials": "", "orcid": orcid, "authid": ""})
+    issns = sorted({i.replace("-", "").upper() for i in message.get("ISSN") or [] if i})
+    return {
+        "eid": nonscopus_eid(doi),
+        "scopus_id": "",
+        "openalex_id": "",
+        "source": "crossref",
+        "doi": doi,
+        "title": " ".join(((message.get("title") or [""])[0] or "").split()),
+        "journal": (message.get("container-title") or [""])[0] or "",
+        "year": str(parts[0]) if parts else "",
+        "cover_date": cover_date,
+        "volume": message.get("volume") or "",
+        "issue": message.get("issue") or "",
+        "pages": message.get("page") or "",
+        "authors": authors,
+        "author_count": len(authors),
+        "affiliation": "",
+        "issns": issns,
+        "cited_by_count": message.get("is-referenced-by-count"),
+        "type": message.get("type") or "",
+    }
+
+
+def fetch_crossref_work(doi: str) -> dict | None:
+    """Статья по DOI, если она уже вышла (DOI зарегистрирован в Crossref); иначе None."""
+    doi = normalize_doi(doi)
+    if not doi:
+        return None
+    response = requests.get(f"{CROSSREF_URL}/{doi}", headers={"User-Agent": USER_AGENT}, timeout=60)
+    if response.status_code == 404:
+        return None
+    response.raise_for_status()
+    return crossref_to_record(response.json().get("message") or {})
+
+
+def fetch_crossref_by_orcid(orcid: str, span: tuple[int, int] | None = None, limit: int = 1000) -> list[dict]:
+    """Статьи, в которых издатель указал ORCID автора. Новые появляются раньше, чем в OpenAlex."""
+    orcid = (orcid or "").strip().rsplit("/", 1)[-1]
+    if not orcid:
+        return []
+    filters = [f"orcid:{orcid}", "type:journal-article"]
+    if span:
+        filters += [f"from-pub-date:{span[0]}", f"until-pub-date:{span[1]}"]
+    records: list[dict] = []
+    cursor = "*"
+    while cursor and len(records) < limit:
+        response = requests.get(
+            CROSSREF_URL,
+            params={"filter": ",".join(filters), "rows": 200, "cursor": cursor},
+            headers={"User-Agent": USER_AGENT},
+            timeout=60,
+        )
+        response.raise_for_status()
+        message = response.json().get("message") or {}
+        items = message.get("items") or []
+        records += [crossref_to_record(item) for item in items]
+        cursor = message.get("next-cursor") if items else None
+    return records
+
+
+def merge_by_doi(*groups: list[dict]) -> list[dict]:
+    """Объединяет списки статей; одна статья (по DOI или ключу) — один раз, первая версия важнее."""
+    seen, merged = set(), []
+    for group in groups:
+        for rec in group:
+            key = rec.get("doi") or rec.get("eid")
+            if key and key not in seen:
+                seen.add(key)
+                merged.append(rec)
+    return merged

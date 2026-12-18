@@ -169,3 +169,21 @@ class NotifierWhitelistTests(unittest.TestCase):
         row = fresh.inserted[0]
         self.assertEqual((row["key"], row["title"], row["level_now"], row["levels"]), ("24099554", "Б", 4, {"2023": 3, "2025": 4}))
         self.assertEqual(fresh.deleted, [{"version": "neq.2026-12-17"}])
+
+
+class CrossrefTests(unittest.TestCase):
+    def test_crossref_to_record_matches_openalex_key(self):
+        from openalex import crossref_to_record, merge_by_doi, nonscopus_eid
+
+        record = crossref_to_record({
+            "DOI": "10.17223/ABC.1", "title": ["  A  paper "], "container-title": ["Вестник"],
+            "ISSN": ["1998-6645"], "published-online": {"date-parts": [[2026, 3, 5]]},
+            "author": [{"family": "Alekseev", "given": "Pavel", "ORCID": "https://orcid.org/0000-0003-3680-1785"}],
+            "volume": "90", "page": "5-10",
+        })
+        self.assertEqual(record["eid"], nonscopus_eid("10.17223/abc.1"))
+        self.assertEqual((record["title"], record["year"], record["cover_date"]), ("A paper", "2026", "2026-03-05"))
+        self.assertEqual(record["issns"], ["19986645"])
+        self.assertEqual(record["authors"][0]["orcid"], "0000-0003-3680-1785")
+        merged = merge_by_doi([dict(record, source="openalex")], [record])
+        self.assertEqual([r["source"] for r in merged], ["openalex"])

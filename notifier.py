@@ -4,7 +4,7 @@
 Что проверяет:
   * ваши статьи (Scopus Author ID и ORCID);
   * статьи ГАГУ за текущий и прошлый год;
-  * список ожидания: сданные статьи, которые вы добавили боту командой /add.
+  * ваши вышедшие статьи в журналах Белого списка (Crossref и OpenAlex по ORCID).
 
 Первый запуск только заполняет базу и присылает сводку, без сотни сообщений
 о старых статьях.
@@ -16,10 +16,11 @@
   GASU_NOTIFY = digest (одна сводка, по умолчанию) | each | off,
   GASU_YEARS_BACK = 1 (текущий год и столько лет назад),
   REPORT_ALWAYS = 1 — прислать итог, даже если нового нет (ручной /check),
-  TASK = check (по умолчанию) | list | gasu, TASK_ARGS — период: «», «2025», «2021-2026».
+  TASK = check (по умолчанию) | list | gasu | author,
+  TASK_ARGS — период: «», «2025», «2021-2026»; для list ещё фильтр: «scopus 2025», «wl 2025».
 
 Задачи бота:
-  list — ваши статьи за период: Word по ГОСТ, Word по APA, Excel;
+  list — ваши статьи за период: Word по ГОСТ, Word по APA, Excel (все, только Scopus или только БС);
   gasu — сводка по статьям ГАГУ за период: текст и Excel.
 Ежедневная проверка ещё и сообщает о новых цитированиях ваших статей.
 """
@@ -46,14 +47,6 @@ TELEGRAM_API = "https://api.telegram.org"
 MAX_TELEGRAM_TEXT = 4000
 MAX_AUTHORS_SHOWN = 8
 MAX_DIGEST_ITEMS = 25
-MAX_WATCH_SEARCHES = 40
-
-BONUS_LABELS = {
-    "none": "не подавал",
-    "submitted": "📝 подано на премию",
-    "paid": "💰 премия получена",
-    "rejected": "✖️ отказ",
-}
 
 _DOI_RE = re.compile(r"10\.\d{4,9}/[^\s\"<>]+", re.IGNORECASE)
 
@@ -92,38 +85,6 @@ def normalize_doi(value: str) -> str:
 def extract_doi(text: str) -> str:
     match = _DOI_RE.search(text or "")
     return normalize_doi(match.group(0)) if match else ""
-
-
-def normalize_title(value: str) -> str:
-    text = (value or "").casefold().replace("ё", "е")
-    return " ".join("".join(ch if ch.isalnum() else " " for ch in text).split())
-
-
-def titles_match(wanted: str, found: str) -> bool:
-    left, right = normalize_title(wanted), normalize_title(found)
-    if not left or not right:
-        return False
-    if left == right:
-        return True
-    shorter, longer = sorted((left, right), key=len)
-    return len(shorter) >= 25 and shorter in longer
-
-
-def watch_item_query(item: dict) -> str:
-    doi = normalize_doi(item.get("doi") or "")
-    if doi:
-        return f"DOI({quoted(doi)})"
-    title = " ".join((item.get("title") or item.get("query") or "").replace('"', " ").split())
-    if len(title) < 10:
-        return ""
-    return f"TITLE({quoted(title)})"
-
-
-def watch_item_matches(item: dict, record: dict) -> bool:
-    doi = normalize_doi(item.get("doi") or "")
-    if doi:
-        return doi == normalize_doi(record.get("doi") or "")
-    return titles_match(item.get("title") or item.get("query") or "", record.get("title") or "")
 
 
 # ---------------------------------------------------------------- записи и план
@@ -346,18 +307,6 @@ def paper_message(record: dict, header: str) -> str:
     return "\n".join(lines)[:MAX_TELEGRAM_TEXT]
 
 
-def bonus_keyboard(eid: str, status: str = "none") -> dict:
-    """Кнопки статуса премии. Тот же формат callback_data понимает бот в Supabase."""
-    buttons = []
-    if status == "none":
-        buttons.append({"text": "📝 Подал на премию", "callback_data": f"b:submitted:{eid}"})
-    if status in {"none", "submitted"}:
-        buttons.append({"text": "💰 Премия получена", "callback_data": f"b:paid:{eid}"})
-    if status != "none":
-        buttons.append({"text": "↩️ Сбросить", "callback_data": f"b:none:{eid}"})
-    return {"inline_keyboard": [buttons]}
-
-
 def gasu_digest(records: list[dict]) -> str:
     lines = [f"🏛 Новые статьи ГАГУ в Scopus: {len(records)}", ""]
     for index, rec in enumerate(records[:MAX_DIGEST_ITEMS], start=1):
@@ -474,8 +423,6 @@ def check_report(
     gasu_total: int,
     new_mine: int,
     new_gasu: int,
-    watch_matched: int,
-    watch_open: int,
     nothing_new: bool,
     new_citations: int = 0,
     new_whitelist: int = 0,
@@ -486,15 +433,13 @@ def check_report(
     lines = [head, ""]
     if not nothing_new:
         lines.append(
-            f"Новых ваших: {new_mine}, ГАГУ: {new_gasu}, из списка ожидания: {watch_matched}, "
-            f"в Белом списке вне Scopus: {new_whitelist}, новых цитирований: {new_citations}"
+            f"Новых ваших в Scopus: {new_mine}, вышедших в Белом списке (вне Scopus): {new_whitelist}, "
+            f"ГАГУ: {new_gasu}, новых цитирований: {new_citations}"
         )
     lines.append(f"Ваших статей в Scopus: {mine_total}")
     if whitelist_total:
         lines.append(f"Ваших статей вне Scopus в журналах Белого списка: {whitelist_total}")
     lines.append(f"Статей ГАГУ за текущий и прошлый год: {gasu_total}")
-    if watch_open:
-        lines.append(f"В списке ожидания: {watch_open} (/pending)")
     return "\n".join(lines)
 
 
@@ -591,7 +536,7 @@ class Supabase:
             rows = self.select(
                 "scopus_papers",
                 {
-                    "select": "eid,doi,source,is_mine,is_gasu,bonus_status,cited_by",
+                    "select": "eid,doi,source,is_mine,is_gasu,cited_by",
                     "eid": "in.(" + ",".join(f'"{eid}"' for eid in chunk) + ")",
                 },
             )
@@ -690,7 +635,7 @@ def attach_quartiles(records: list[dict]) -> None:
 
 
 def sync_whitelist(db) -> int:
-    """Копия справочника Белого списка в Supabase (для /add в боте). Только если версия сменилась."""
+    """Копия справочника Белого списка в Supabase (для /doi в боте). Только если версия сменилась."""
     from whitelist import get_index, normalize_issn
 
     index = get_index()
@@ -723,18 +668,29 @@ def sync_whitelist(db) -> int:
 
 
 def fetch_whitelist_mine(cfg: "Config", scopus_records: list[dict], span=None) -> tuple[list[dict], bool]:
-    """Ваши статьи из OpenAlex (по ORCID) в журналах Белого списка, которых нет в Scopus."""
+    """Ваши вышедшие статьи в журналах Белого списка, которых нет в Scopus.
+
+    Crossref по ORCID видит статью в день выхода (если издатель передал ORCID),
+    OpenAlex полнее, но с задержкой. Второй флаг — удалось ли спросить OpenAlex.
+    """
     if not cfg.my_orcid:
         return [], False
-    try:
-        from openalex import fetch_works_by_orcid, whitelist_only
+    from openalex import fetch_crossref_by_orcid, fetch_works_by_orcid, merge_by_doi, whitelist_only
 
+    openalex_ok = True
+    try:
         works = fetch_works_by_orcid(cfg.my_orcid, span)
-        attach_quartiles(works)
-        return whitelist_only(works, scopus_records), True
     except Exception as exc:
         print(f"OpenAlex failed: {exc}", file=sys.stderr)
-        return [], False
+        works, openalex_ok = [], False
+    try:
+        crossref = fetch_crossref_by_orcid(cfg.my_orcid, span)
+    except Exception as exc:
+        print(f"Crossref failed: {exc}", file=sys.stderr)
+        crossref = []
+    records = merge_by_doi(works, crossref)
+    attach_quartiles(records)
+    return whitelist_only(records, scopus_records), openalex_ok
 
 
 def whitelist_intro(scopus_mine: list[dict], wl_mine: list[dict]) -> str:
@@ -750,39 +706,6 @@ def whitelist_intro(scopus_mine: list[dict], wl_mine: list[dict]) -> str:
                   "(1 — высший, 4 — низший) на год публикации. Новые статьи в журналах Белого списка "
                   "буду присылать, даже если их нет в Scopus. /mine — весь список."]
     return "\n".join(lines)
-
-
-def waited_text(item: dict, today: date) -> str:
-    added = (item.get("added_at") or "")[:10]
-    if not added:
-        return ""
-    days = (today - date.fromisoformat(added)).days
-    return f"\nЖдали {days} дн. (добавлена {added[8:10]}.{added[5:7]}.{added[:4]})"
-
-
-def search_watchlist(open_items: list[dict], known: list[dict], scopus_key: str) -> list[tuple[dict, dict]]:
-    """Ищет сданные статьи: сначала среди уже скачанных, потом прямым запросом DOI/TITLE.
-
-    Прямой запрос нужен: Scopus часто заводит новой статье отдельный профиль автора,
-    и тогда AU-ID её не находит.
-    """
-    matches: list[tuple[dict, dict]] = []
-    searches = 0
-    for item in open_items:
-        record = next((rec for rec in known if watch_item_matches(item, rec)), None)
-        if record is None and searches < MAX_WATCH_SEARCHES:
-            query = watch_item_query(item)
-            if query:
-                searches += 1
-                try:
-                    found = fetch_scopus_data(query, scopus_key, 10)
-                except Exception as exc:
-                    print(f"Watchlist search failed for #{item.get('id')}: {exc}", file=sys.stderr)
-                    found = []
-                record = next((rec for rec in found if watch_item_matches(item, rec)), None)
-        if record is not None and record.get("eid"):
-            matches.append((item, record))
-    return matches
 
 
 def run(cfg: Config, *, today: date | None = None) -> dict:
@@ -805,106 +728,62 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
         gasu = fetch_scopus_data(gasu_query(today, cfg.gasu_years_back), cfg.scopus_key, None)
         print(f"Scopus: mine={len(mine)} gasu={len(gasu)} bootstrap={bootstrap}")
 
-        open_items = db.select(
-            "scopus_watchlist",
-            {"select": "id,query,doi,title,note,kind,added_at", "matched_at": "is.null", "order": "id"},
-        )
-        # kind=profile: статья уже в Scopus, ждём, когда Scopus привяжет её к вашему профилю.
-        profile_items = [item for item in open_items if item.get("kind") == "profile"]
-        index_items = [item for item in open_items if item.get("kind") != "profile"]
-        watch = search_watchlist(index_items, [*mine, *gasu], cfg.scopus_key)
-        linked = []
-        for item in profile_items:
-            record = next((rec for rec in mine if watch_item_matches(item, rec)), None)
-            if record is not None and record.get("eid"):
-                linked.append((item, record))
-        profile_eids = {rec.get("eid") for rec in mine}
-        watched_records = [rec for _, rec in watch]
-        mine_all = [*mine, *watched_records]  # сданные вами статьи — ваши
-
-        missing = [rec for rec in [*mine_all, *gasu] if not rec.get("eid")]
+        missing = [rec for rec in [*mine, *gasu] if not rec.get("eid")]
         if missing:
             raise RuntimeError(f"У {len(missing)} статей из Scopus нет EID и Scopus ID — нечего сохранить")
 
-        attach_quartiles([*mine_all, *gasu])
+        attach_quartiles([*mine, *gasu])
 
-        # Статьи вне Scopus в журналах Белого списка (OpenAlex по ORCID).
-        wl_mine, openalex_ok = fetch_whitelist_mine(cfg, [*mine_all, *gasu])
+        # Вышедшие статьи в журналах Белого списка, которых нет в Scopus (Crossref и OpenAlex по ORCID).
+        wl_mine, openalex_ok = fetch_whitelist_mine(cfg, [*mine, *gasu])
         wl_bootstrap = bootstrap or (openalex_ok and not db.select(
             "scopus_runs", {"select": "id", "ok": "eq.true", "openalex": "eq.true", "limit": "1"}
         ))
-        # Статья вне Scopus, которая теперь появилась в Scopus: переносим статус премии и убираем дубль.
-        scopus_by_doi = {normalize_doi(r.get("doi") or ""): r for r in mine_all if r.get("doi")}
+        # Статья вне Scopus, которая теперь появилась в Scopus: убираем дубль.
+        scopus_by_doi = {normalize_doi(r.get("doi") or ""): r for r in mine if r.get("doi")}
         replaced = []
-        for row in db.select("scopus_papers", {"select": "eid,doi,bonus_status", "source": "neq.scopus"}):
+        for row in db.select("scopus_papers", {"select": "eid,doi", "source": "neq.scopus"}):
             match = scopus_by_doi.get(normalize_doi(row.get("doi") or ""))
             if match is not None:
                 replaced.append((row, match))
         wl_mine = [rec for rec in wl_mine if rec["eid"] not in {row["eid"] for row, _ in replaced}]
+        replaced_eids = {match["eid"] for _, match in replaced}
 
-        eids = sorted({rec["eid"] for rec in [*mine_all, *gasu, *wl_mine] if rec.get("eid")})
+        eids = sorted({rec["eid"] for rec in [*mine, *gasu, *wl_mine] if rec.get("eid")})
         existing = db.existing_papers(eids)
-        plan = plan_changes(mine_all, gasu, existing, bootstrap=bootstrap, now_iso=now_iso)
+        plan = plan_changes(mine, gasu, existing, bootstrap=bootstrap, now_iso=now_iso)
         wl_plan = plan_changes(wl_mine, [], existing, bootstrap=wl_bootstrap, now_iso=now_iso)
 
         db.insert("scopus_papers", [*plan.new_rows, *wl_plan.new_rows])
         db.insert("scopus_papers", [*plan.update_rows, *wl_plan.update_rows], upsert_on="eid")
-        for row, match in replaced:
-            if (row.get("bonus_status") or "none") != "none":
-                db.update("scopus_papers", {"eid": f"eq.{match['eid']}"}, {"bonus_status": row["bonus_status"]})
+        for row, _ in replaced:
             db.delete("scopus_papers", {"eid": f"eq.{row['eid']}"})
 
-        watched_eids = set()
-        for item, record in linked:
-            watched_eids.add(record["eid"])
-            db.update(
-                "scopus_watchlist",
-                {"id": f"eq.{item['id']}"},
-                {"matched_eid": record["eid"], "matched_at": now_iso},
-            )
-            tg.send(
-                paper_message(record, "🔗 <b>Scopus привязал статью к вашему профилю</b>" + waited_text(item, today)),
-                bonus_keyboard(record["eid"], existing.get(record["eid"], {}).get("bonus_status", "none")),
-            )
-
-        for item, record in watch:
-            watched_eids.add(record["eid"])
-            db.update(
-                "scopus_watchlist",
-                {"id": f"eq.{item['id']}"},
-                {"matched_eid": record["eid"], "matched_at": now_iso},
-            )
-            header = "✅ <b>Проиндексирована!</b> Статья из вашего списка ожидания" + waited_text(item, today)
-            if record["eid"] not in profile_eids:
-                header += "\nВ ваш профиль Scopus пока не привязана — сообщу, когда привяжут."
-                db.insert("scopus_watchlist", [{
-                    "query": item.get("query") or record.get("doi") or record.get("title") or "",
-                    "doi": normalize_doi(record.get("doi") or "") or item.get("doi"),
-                    "title": record.get("title") or item.get("title"),
-                    "kind": "profile",
-                }])
-            tg.send(
-                paper_message(record, header),
-                bonus_keyboard(record["eid"], existing.get(record["eid"], {}).get("bonus_status", "none")),
-            )
-
         for record in plan.notify_mine:
-            if record["eid"] in watched_eids:
-                continue
-            tg.send(paper_message(record, "🎉 <b>Новая ваша статья в Scopus</b>"), bonus_keyboard(record["eid"]))
+            header = ("🔎 <b>Ваша статья из Белого списка появилась в Scopus</b>"
+                      if record["eid"] in replaced_eids else "🎉 <b>Новая ваша статья в Scopus</b>")
+            tg.send(paper_message(record, header))
 
+        # Вышедшие статьи в журналах Белого списка: свежие — по одной, найденные задним числом — списком.
+        recent, older = [], []
         for record in wl_plan.notify_mine:
-            tg.send(
-                paper_message(record, "📗 <b>Новая ваша статья в журнале Белого списка</b> (в Scopus её пока нет)"),
-                bonus_keyboard(record["eid"]),
-            )
+            year = _int_or_none(record.get("year"))
+            (recent if year is None or year >= today.year - 1 else older).append(record)
+        for record in recent:
+            tg.send(paper_message(record, "📗 <b>Вышла ваша статья в журнале Белого списка</b> (в Scopus её пока нет)"))
+        if older:
+            lines = [f"📗 Нашёл ещё {len(older)} ваших прошлых статей в журналах Белого списка вне Scopus "
+                     "(добавил в /wl):", ""]
+            lines += [f"• {esc(r.get('title'))} — {esc(r.get('journal'))}, {esc(r.get('year'))}, "
+                      f"уровень {r.get('wl_level')}" for r in older[:20]]
+            tg.send("\n".join(lines)[:MAX_TELEGRAM_TEXT])
 
         citations = [*plan.citations, *wl_plan.citations]
         if citations:
             tg.send(citations_message(citations))
 
         if wl_bootstrap and openalex_ok and not bootstrap:
-            tg.send(whitelist_intro(mine_all, wl_mine))
+            tg.send(whitelist_intro(mine, wl_mine))
 
         if plan.notify_gasu and cfg.gasu_notify == "each":
             for record in plan.notify_gasu:
@@ -915,36 +794,32 @@ def run(cfg: Config, *, today: date | None = None) -> dict:
         if bootstrap:
             years = f"{today.year - cfg.gasu_years_back}–{today.year}"
             tg.send(
-                "🔔 <b>Мониторинг Scopus подключён</b>\n\n"
-                f"Ваших статей в Scopus: {len({r['eid'] for r in mine_all})}\n"
+                "🔔 <b>Мониторинг Scopus и Белого списка подключён</b>\n\n"
+                f"Ваших статей в Scopus: {len({r['eid'] for r in mine})}\n"
                 f"Статей ГАГУ за {years}: {len(gasu)}\n\n"
-                "Буду проверять Scopus каждый день и писать только о новых статьях.\n"
-                "Команды: /bonus — статьи без поданной премии, /add DOI — добавить сданную статью, /help."
+                "Буду проверять каждый день и писать только о новых статьях. Команды: /help."
             )
 
-        nothing_new = not (plan.notify_mine or plan.notify_gasu or watch or linked or citations or wl_plan.notify_mine)
+        nothing_new = not (plan.notify_mine or plan.notify_gasu or citations or wl_plan.notify_mine)
         if cfg.report_always and not bootstrap:
             tg.send(check_report(
-                mine_total=len({r["eid"] for r in mine_all}),
+                mine_total=len({r["eid"] for r in mine}),
                 gasu_total=len(gasu),
                 new_mine=len(plan.notify_mine),
                 new_gasu=len(plan.notify_gasu),
                 new_citations=sum(new - old for _, old, new in citations),
                 new_whitelist=len(wl_plan.notify_mine),
                 whitelist_total=len(wl_mine),
-                watch_matched=len(watch) + len(linked),
-                watch_open=len(open_items) - len(watch) - len(linked),
                 nothing_new=nothing_new,
             ))
 
         summary = {
             "ok": True,
             "finished_at": datetime.now(timezone.utc).isoformat(),
-            "mine_total": len({r["eid"] for r in mine_all}),
+            "mine_total": len({r["eid"] for r in mine}),
             "gasu_total": len(gasu),
             "new_mine": len(plan.notify_mine),
             "new_gasu": len(plan.notify_gasu),
-            "watch_matched": len(watch) + len(linked),
             "new_citations": sum(new - old for _, old, new in citations),
             "new_whitelist": len(wl_plan.notify_mine),
             "openalex": openalex_ok,
@@ -985,14 +860,29 @@ def year_in_span(year, span: tuple[int, int] | None) -> bool:
     return value is not None and span[0] <= value <= span[1]
 
 
+LIST_KINDS = {
+    "scopus": "scopus", "скопус": "scopus",
+    "wl": "wl", "бс": "wl", "белый": "wl",
+}
+
+
+def parse_list_args(text: str) -> tuple[str, str]:
+    """«wl 2025» → ("wl", "2025"); «2021-2026» → ("", "2021-2026")."""
+    words = (text or "").split()
+    if words and words[0].lower() in LIST_KINDS:
+        return LIST_KINDS[words[0].lower()], " ".join(words[1:])
+    return "", " ".join(words)
+
+
 def run_list(cfg: Config, *, today: date | None = None) -> int:
-    """/list [период]: ваши статьи — Word по ГОСТ, Word по APA и Excel."""
+    """/list [scopus|wl] [период]: ваши статьи — Word по ГОСТ, Word по APA и Excel."""
     from exports import build_docx, build_xlsx, sort_records_for_bibliography
 
     today = today or date.today()
     tg = Telegram(cfg.telegram_token, cfg.telegram_chats)
+    kind, period = parse_list_args(cfg.task_args)
     try:
-        span = parse_period(cfg.task_args, today)
+        span = parse_period(period, today)
     except ValueError as exc:
         tg.send(f"⚠️ {esc(exc)}")
         return 0
@@ -1000,15 +890,11 @@ def run_list(cfg: Config, *, today: date | None = None) -> int:
     records = fetch_scopus_data(with_period(query, span), cfg.scopus_key, None) if query else []
     prepare_records(records, cfg.scopus_key)
 
-    db = None
-    try:
-        db = Supabase(cfg.supabase_url, cfg.supabase_key)
-    except Exception as exc:
-        print(f"Supabase unavailable: {exc}", file=sys.stderr)
-    # Статьи вне Scopus в журналах Белого списка: из OpenAlex и добавленные через /add.
-    extra, _ = fetch_whitelist_mine(cfg, records, span)
-    if db is not None:
+    if kind != "scopus":
+        # Статьи вне Scopus в журналах Белого списка: из Crossref/OpenAlex и уже сохранённые в базе.
+        extra, _ = fetch_whitelist_mine(cfg, records, span)
         try:
+            db = Supabase(cfg.supabase_url, cfg.supabase_key)
             rows = db.select("scopus_papers", {"select": "*", "is_mine": "eq.true", "source": "neq.scopus"})
             saved = [row_to_record(row) for row in rows if year_in_span(row.get("year"), span)]
             attach_quartiles(saved)
@@ -1016,26 +902,24 @@ def run_list(cfg: Config, *, today: date | None = None) -> int:
             extra += [rec for rec in saved if rec["eid"] not in known]
         except Exception as exc:
             print(f"Saved papers unavailable: {exc}", file=sys.stderr)
-    from openalex import whitelist_only
+        from openalex import whitelist_only
 
-    records = sort_records_for_bibliography([*records, *whitelist_only(extra, records)])
+        records = [*records, *whitelist_only(extra, records)]
+        if kind == "wl":
+            records = [r for r in records if r.get("wl_level")]
+    records = sort_records_for_bibliography(records)
+
+    what = {"scopus": "в Scopus", "wl": "в журналах Белого списка", "": "в Scopus и в Белом списке"}[kind]
     if not records:
-        tg.send(f"Нет ваших статей в Scopus и в Белом списке {period_label(span)}.")
+        tg.send(f"Нет ваших статей {what} {period_label(span)}.")
         return 0
 
-    bonus = {}
-    if db is not None:
-        try:
-            existing = db.existing_papers([r["eid"] for r in records])
-            bonus = {eid: row.get("bonus_status") or "none" for eid, row in existing.items()}
-        except Exception as exc:
-            print(f"Bonus statuses unavailable: {exc}", file=sys.stderr)
-
-    suffix = period_suffix(span)
-    title = f"Список публикаций (Scopus и Белый список) {period_label(span)}"
+    suffix = "_".join(filter(None, [{"scopus": "Scopus", "wl": "BS"}.get(kind, ""), period_suffix(span)]))
+    title = f"Список публикаций {what} {period_label(span)}"
     in_scopus_count = sum(1 for r in records if (r.get("source") or "scopus") == "scopus")
-    lines = [f"📚 <b>Ваши статьи {period_label(span)}: {len(records)}</b>",
-             f"В Scopus: {in_scopus_count}, только в Белом списке: {len(records) - in_scopus_count}"]
+    lines = [f"📚 <b>Ваши статьи {what} {period_label(span)}: {len(records)}</b>"]
+    if kind != "scopus":
+        lines.append(f"В Scopus: {in_scopus_count}, только в Белом списке: {len(records) - in_scopus_count}")
     wl = whitelist_line(records)
     if wl:
         lines.append(wl)
@@ -1048,10 +932,9 @@ def run_list(cfg: Config, *, today: date | None = None) -> int:
         extra_columns={
             "Цитирований": [r.get("cited_by_count") if r.get("cited_by_count") is not None else "" for r in records],
             "Ссылка": [scopus_link(r) for r in records],
-            "Премия": [BONUS_LABELS.get(bonus.get(r["eid"], "none"), "") for r in records],
         },
     )
-    tg.send_document(f"spisok_Scopus_{suffix}.xlsx", xlsx.getvalue(), "Таблица: квартили, DOI, цитирования, премия")
+    tg.send_document(f"spisok_{suffix}.xlsx", xlsx.getvalue(), "Таблица: квартили, уровни Белого списка, DOI, цитирования")
     return len(records)
 
 

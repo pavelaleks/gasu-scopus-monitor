@@ -15,6 +15,13 @@ DATA_DIR = Path(__file__).with_name("data")
 SLIM_PATH = DATA_DIR / "scimago_issn.parquet"
 META_PATH = DATA_DIR / "scimago_meta.json"
 RDA_URL = "https://github.com/ikashnitsky/sjrdata/raw/refs/heads/master/data/sjr_journals.rda"
+# Если автор дампа переименует ветку, пробуем и её.
+RDA_URLS = (
+    RDA_URL,
+    "https://github.com/ikashnitsky/sjrdata/raw/refs/heads/main/data/sjr_journals.rda",
+    "https://raw.githubusercontent.com/ikashnitsky/sjrdata/master/data/sjr_journals.rda",
+    "https://raw.githubusercontent.com/ikashnitsky/sjrdata/main/data/sjr_journals.rda",
+)
 RDA_PATH = DATA_DIR / "sjr_journals.rda"
 MIN_YEAR = 2018
 REFRESH_MONTH_DAYS = ((6, 20), (12, 20))
@@ -186,11 +193,15 @@ def lookup_built_on() -> date | None:
     return None
 
 
-def download_rda(url: str = RDA_URL, dest: Path = RDA_PATH) -> Path:
+def download_rda(url: str | None = None, dest: Path = RDA_PATH) -> Path:
     import requests
 
     dest.parent.mkdir(parents=True, exist_ok=True)
-    response = requests.get(url, timeout=180, stream=True)
+    response = None
+    for candidate in ([url] if url else RDA_URLS):
+        response = requests.get(candidate, timeout=180, stream=True)
+        if response.status_code != 404:
+            break
     response.raise_for_status()
     with dest.open("wb") as handle:
         for chunk in response.iter_content(chunk_size=1024 * 256):
@@ -299,5 +310,13 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     print("Building SCImago ISSN lookup from sjrdata...")
-    slim = build_slim(refresh=args.refresh)
+    try:
+        slim = build_slim(refresh=args.refresh)
+    except Exception as exc:
+        # Дамп пропал или недоступен: оставляем текущую таблицу, квартили продолжают работать.
+        if not SLIM_PATH.exists():
+            raise
+        print(f"::warning::sjrdata dump unavailable ({exc}); keeping the existing lookup from "
+              f"{load_meta().get('built_at', '?')}.")
+        raise SystemExit(0)
     print(f"Saved {len(slim)} rows, years {int(slim['year'].min())}–{int(slim['year'].max())} -> {SLIM_PATH}")

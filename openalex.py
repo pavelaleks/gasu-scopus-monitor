@@ -7,6 +7,7 @@ OpenAlex бесплатный и без ключа; в нём почти все 
 from __future__ import annotations
 
 import hashlib
+import re
 import time
 
 import requests
@@ -102,22 +103,34 @@ def _get(params: dict) -> dict:
 OWN_AFFILIATION_HINTS = ("gorno-altai", "gorno altai", "горно-алт", "горноалт")
 
 
-def orcid_evidence(work: dict, orcid: str) -> str:
-    """Почему OpenAlex считает статью вашей: «raw_orcid» (ORCID указан в самой статье),
-    «affiliation» (у автора ваша организация) или «» (только склейка профилей OpenAlex — не верим)."""
+def _own_authorship(work: dict, orcid: str) -> dict | None:
     orcid = orcid.upper()
     for authorship in work.get("authorships") or []:
         author_orcid = ((authorship.get("author") or {}).get("orcid") or "").rsplit("/", 1)[-1].upper()
-        if author_orcid != orcid:
-            continue
-        raw = (authorship.get("raw_orcid") or "").rsplit("/", 1)[-1].upper()
-        if raw == orcid:
-            return "raw_orcid"
-        texts = [*(authorship.get("raw_affiliation_strings") or []),
-                 *((inst or {}).get("display_name") or "" for inst in authorship.get("institutions") or [])]
-        if any(hint in (text or "").casefold() for text in texts for hint in OWN_AFFILIATION_HINTS):
-            return "affiliation"
+        if author_orcid == orcid:
+            return authorship
+    return None
+
+
+def orcid_evidence(work: dict, orcid: str) -> str:
+    """Почему OpenAlex считает статью вашей: «raw_orcid» (ORCID указан в самой статье),
+    «affiliation» (у автора ваша организация) или «» (только склейка профилей OpenAlex — не верим)."""
+    authorship = _own_authorship(work, orcid)
+    if authorship is None:
+        return ""
+    raw = (authorship.get("raw_orcid") or "").rsplit("/", 1)[-1].upper()
+    if raw == orcid.upper():
+        return "raw_orcid"
+    texts = [*(authorship.get("raw_affiliation_strings") or []),
+             *((inst or {}).get("display_name") or "" for inst in authorship.get("institutions") or [])]
+    if any(hint in (text or "").casefold() for text in texts for hint in OWN_AFFILIATION_HINTS):
+        return "affiliation"
     return ""
+
+
+def name_letters(raw_name: str) -> set[str]:
+    """Первые буквы частей имени: «Pavel N. Alekseev» → {P, N, A}."""
+    return {part[0].upper() for part in re.split(r"[\s.\-]+", raw_name or "") if part}
 
 
 def fetch_orcid_dois(orcid: str) -> set[str]:
@@ -157,24 +170,35 @@ def fetch_works_by_orcid(
     filters = [f"author.orcid:https://orcid.org/{orcid}"]
     if span:
         filters.append(f"publication_year:{span[0]}-{span[1]}")
-    records: list[dict] = []
+    strong: list[dict] = []
+    weak: list[tuple[dict, str]] = []  # (запись, имя автора в статье)
     cursor = "*"
-    while cursor and len(records) < limit:
+    while cursor and len(strong) + len(weak) < limit:
         payload = _get({"filter": ",".join(filters), "per-page": 200, "cursor": cursor, "select": SELECT})
         for work in payload.get("results") or []:
             if (work.get("type") or "") in SKIP_TYPES:
                 continue
             record = work_to_record(work)
             evidence = orcid_evidence(work, orcid)
-            if not evidence and trusted_dois and record.get("doi") in trusted_dois:
-                evidence = "orcid_record"
-            if not evidence:
-                continue
-            record["evidence"] = evidence
-            records.append(record)
+            if evidence:
+                record["evidence"] = evidence
+                record["_raw_name"] = (_own_authorship(work, orcid) or {}).get("raw_author_name") or ""
+                strong.append(record)
+            elif trusted_dois and record.get("doi") in trusted_dois:
+                record["evidence"] = "orcid_record"
+                weak.append((record, (_own_authorship(work, orcid) or {}).get("raw_author_name") or ""))
         cursor = (payload.get("meta") or {}).get("next_cursor")
         if not payload.get("results"):
             break
+    # Запись ORCID тоже бывает засорена чужими статьями (автоимпорт). Статью только из записи ORCID
+    # берём, если в имени автора нет инициалов, которых нет в ваших подтверждённых статьях:
+    # «Pavel N. Alekseev» не пройдёт, если вы везде «Pavel V. Alekseev».
+    known = set().union(*(name_letters(rec.pop("_raw_name")) for rec in strong)) if strong else set()
+    records = list(strong)
+    for record, raw_name in weak:
+        if known and not name_letters(raw_name) <= known:
+            continue
+        records.append(record)
     return records
 
 

@@ -205,14 +205,14 @@ class OpenAlexAuthorsTests(unittest.TestCase):
 class OpenAlexNamesakeTests(unittest.TestCase):
     ORCID = "0000-0003-3680-1785"
 
-    def _work(self, doi, raw_orcid=None, affiliation="", inst=""):
+    def _work(self, doi, raw_orcid=None, affiliation="", inst="", name="Pavel V. Alekseev"):
         return {
             "id": f"https://openalex.org/W{abs(hash(doi))}", "doi": f"https://doi.org/{doi}", "title": doi,
             "publication_year": 2012, "type": "article",
             "primary_location": {"source": {"display_name": "J", "issn": ["1063-7788"]}},
             "authorships": [{
                 "author": {"display_name": "P. Alekseev", "orcid": f"https://orcid.org/{self.ORCID}"},
-                "raw_orcid": raw_orcid,
+                "raw_orcid": raw_orcid, "raw_author_name": name,
                 "raw_affiliation_strings": [affiliation] if affiliation else [],
                 "institutions": [{"display_name": inst}] if inst else [],
             }],
@@ -228,8 +228,10 @@ class OpenAlexNamesakeTests(unittest.TestCase):
             self._work("10.17223/own/1", raw_orcid=self.ORCID),
             self._work("10.17223/own/2", affiliation="Gorno-Altaisk State University, Russia"),
             self._work("10.17223/own/3", inst="Some Other Place"),
+            self._work("10.1155/orcid-record-namesake", inst="Kurchatov Institute", name="Pavel N. Alekseev"),
         ]
         with patch.object(openalex, "_get", return_value={"results": works, "meta": {}}):
-            records = openalex.fetch_works_by_orcid(self.ORCID, trusted_dois={"10.17223/own/3"})
+            records = openalex.fetch_works_by_orcid(
+                self.ORCID, trusted_dois={"10.17223/own/3", "10.1155/orcid-record-namesake"})
         self.assertEqual({r["doi"]: r["evidence"] for r in records},
                          {"10.17223/own/1": "raw_orcid", "10.17223/own/2": "affiliation", "10.17223/own/3": "orcid_record"})

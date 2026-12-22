@@ -98,7 +98,59 @@ def _get(params: dict) -> dict:
     raise RuntimeError(f"OpenAlex недоступен: {last_error}")
 
 
-def fetch_works_by_orcid(orcid: str, span: tuple[int, int] | None = None, limit: int = 2000) -> list[dict]:
+# Признаки, что статья действительно ваша, а не однофамильца, которого OpenAlex склеил с вашим ORCID.
+OWN_AFFILIATION_HINTS = ("gorno-altai", "gorno altai", "горно-алт", "горноалт")
+
+
+def orcid_evidence(work: dict, orcid: str) -> str:
+    """Почему OpenAlex считает статью вашей: «raw_orcid» (ORCID указан в самой статье),
+    «affiliation» (у автора ваша организация) или «» (только склейка профилей OpenAlex — не верим)."""
+    orcid = orcid.upper()
+    for authorship in work.get("authorships") or []:
+        author_orcid = ((authorship.get("author") or {}).get("orcid") or "").rsplit("/", 1)[-1].upper()
+        if author_orcid != orcid:
+            continue
+        raw = (authorship.get("raw_orcid") or "").rsplit("/", 1)[-1].upper()
+        if raw == orcid:
+            return "raw_orcid"
+        texts = [*(authorship.get("raw_affiliation_strings") or []),
+                 *((inst or {}).get("display_name") or "" for inst in authorship.get("institutions") or [])]
+        if any(hint in (text or "").casefold() for text in texts for hint in OWN_AFFILIATION_HINTS):
+            return "affiliation"
+    return ""
+
+
+def fetch_orcid_dois(orcid: str) -> set[str]:
+    """DOI статей из вашей записи ORCID (pub.orcid.org) — их вы подтвердили сами."""
+    orcid = (orcid or "").strip().rsplit("/", 1)[-1]
+    response = requests.get(
+        f"https://pub.orcid.org/v3.0/{orcid}/works",
+        headers={"Accept": "application/json", "User-Agent": USER_AGENT},
+        timeout=60,
+    )
+    response.raise_for_status()
+    dois = set()
+    for group in response.json().get("group") or []:
+        for ext in ((group.get("external-ids") or {}).get("external-id") or []):
+            if (ext.get("external-id-type") or "").lower() == "doi":
+                doi = normalize_doi(ext.get("external-id-value") or "")
+                if doi:
+                    dois.add(doi)
+    return dois
+
+
+def fetch_works_by_orcid(
+    orcid: str,
+    span: tuple[int, int] | None = None,
+    limit: int = 2000,
+    trusted_dois: set[str] | None = None,
+) -> list[dict]:
+    """Статьи из профиля OpenAlex с вашим ORCID — только подтверждённые.
+
+    OpenAlex сам склеивает авторов и иногда приписывает вам статьи однофамильцев.
+    Берём статью, если её DOI есть в вашей записи ORCID, или ORCID указан в самой статье,
+    или у автора в статье ваша организация.
+    """
     orcid = (orcid or "").strip().rsplit("/", 1)[-1]
     if not orcid:
         return []
@@ -112,7 +164,14 @@ def fetch_works_by_orcid(orcid: str, span: tuple[int, int] | None = None, limit:
         for work in payload.get("results") or []:
             if (work.get("type") or "") in SKIP_TYPES:
                 continue
-            records.append(work_to_record(work))
+            record = work_to_record(work)
+            evidence = orcid_evidence(work, orcid)
+            if not evidence and trusted_dois and record.get("doi") in trusted_dois:
+                evidence = "orcid_record"
+            if not evidence:
+                continue
+            record["evidence"] = evidence
+            records.append(record)
         cursor = (payload.get("meta") or {}).get("next_cursor")
         if not payload.get("results"):
             break

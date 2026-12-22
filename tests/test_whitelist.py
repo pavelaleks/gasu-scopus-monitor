@@ -200,3 +200,36 @@ class OpenAlexAuthorsTests(unittest.TestCase):
         self.assertEqual(authors[0]["orcid"], "0000-0003-3680-1785")
         persian = {"authorships": [{"author": {"display_name": "مرضیه یحیی پور"}}, {"author": {"display_name": "Pavel Alekseev"}}]}
         self.assertEqual(parse_openalex_authors(persian), [])
+
+
+class OpenAlexNamesakeTests(unittest.TestCase):
+    ORCID = "0000-0003-3680-1785"
+
+    def _work(self, doi, raw_orcid=None, affiliation="", inst=""):
+        return {
+            "id": f"https://openalex.org/W{abs(hash(doi))}", "doi": f"https://doi.org/{doi}", "title": doi,
+            "publication_year": 2012, "type": "article",
+            "primary_location": {"source": {"display_name": "J", "issn": ["1063-7788"]}},
+            "authorships": [{
+                "author": {"display_name": "P. Alekseev", "orcid": f"https://orcid.org/{self.ORCID}"},
+                "raw_orcid": raw_orcid,
+                "raw_affiliation_strings": [affiliation] if affiliation else [],
+                "institutions": [{"display_name": inst}] if inst else [],
+            }],
+        }
+
+    def test_namesake_works_are_dropped(self):
+        from unittest.mock import patch
+
+        import openalex
+
+        works = [
+            self._work("10.1134/namesake", inst="Kurchatov Institute"),
+            self._work("10.17223/own/1", raw_orcid=self.ORCID),
+            self._work("10.17223/own/2", affiliation="Gorno-Altaisk State University, Russia"),
+            self._work("10.17223/own/3", inst="Some Other Place"),
+        ]
+        with patch.object(openalex, "_get", return_value={"results": works, "meta": {}}):
+            records = openalex.fetch_works_by_orcid(self.ORCID, trusted_dois={"10.17223/own/3"})
+        self.assertEqual({r["doi"]: r["evidence"] for r in records},
+                         {"10.17223/own/1": "raw_orcid", "10.17223/own/2": "affiliation", "10.17223/own/3": "orcid_record"})

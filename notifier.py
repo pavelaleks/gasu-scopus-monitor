@@ -675,11 +675,17 @@ def fetch_whitelist_mine(cfg: "Config", scopus_records: list[dict], span=None) -
     """
     if not cfg.my_orcid:
         return [], False
-    from openalex import fetch_crossref_by_orcid, fetch_works_by_orcid, merge_by_doi, whitelist_only
+    from openalex import fetch_crossref_by_orcid, fetch_orcid_dois, fetch_works_by_orcid, merge_by_doi, whitelist_only
 
+    try:
+        trusted = fetch_orcid_dois(cfg.my_orcid)
+    except Exception as exc:
+        print(f"ORCID record unavailable: {exc}", file=sys.stderr)
+        trusted = set()
     openalex_ok = True
     try:
-        works = fetch_works_by_orcid(cfg.my_orcid, span)
+        works = fetch_works_by_orcid(cfg.my_orcid, span, trusted_dois=trusted)
+        print(f"OpenAlex: {len(works)} confirmed works, ORCID record DOIs: {len(trusted)}")
     except Exception as exc:
         print(f"OpenAlex failed: {exc}", file=sys.stderr)
         works, openalex_ok = [], False

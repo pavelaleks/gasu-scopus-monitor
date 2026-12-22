@@ -421,6 +421,16 @@ class TaskTests(unittest.TestCase):
         sheet = pd.read_excel(BytesIO(self.tg.docs[2][1]), sheet_name="Scopus")
         self.assertNotIn("Премия", sheet.columns)
 
+    def test_list_is_newest_first(self):
+        records = [
+            rec("a", title="Old", year="2013", cover_date="2013-09-01"),
+            rec("b", title="Coauthor first", year="2026", cover_date="2026-06-01",
+                authors=[{"surname": "Karimi"}]),
+            rec("c", title="Year only", year="2025", cover_date=""),
+            rec("d", title="Autumn", year="2025", cover_date="2025-09-01"),
+        ]
+        self.assertEqual([r["eid"] for r in notifier.newest_first(records)], ["b", "d", "c", "a"])
+
     def test_list_filters_scopus_and_whitelist(self):
         self.assertEqual(notifier.parse_list_args("wl 2025"), ("wl", "2025"))
         self.assertEqual(notifier.parse_list_args("Скопус"), ("scopus", ""))

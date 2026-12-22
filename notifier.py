@@ -923,6 +923,16 @@ def year_in_span(year, span: tuple[int, int] | None) -> bool:
     return value is not None and span[0] <= value <= span[1]
 
 
+def newest_first(records: list[dict]) -> list[dict]:
+    """Ваш список публикаций: сначала новые (по дате выхода, если её нет — по году), затем по названию."""
+    def key(rec: dict) -> tuple[str, str]:
+        when = str(rec.get("cover_date") or "")[:10] or f"{_int_or_none(rec.get('year')) or 0:04d}"
+        return when, (rec.get("title") or "").casefold()
+
+    by_title = sorted(records, key=lambda rec: (rec.get("title") or "").casefold())
+    return sorted(by_title, key=lambda rec: key(rec)[0], reverse=True)
+
+
 LIST_KINDS = {
     "scopus": "scopus", "скопус": "scopus",
     "wl": "wl", "бс": "wl", "белый": "wl",
@@ -939,7 +949,7 @@ def parse_list_args(text: str) -> tuple[str, str]:
 
 def run_list(cfg: Config, *, today: date | None = None) -> int:
     """/list [scopus|wl] [период]: ваши статьи — Word по ГОСТ, Word по APA и Excel."""
-    from exports import build_docx, build_xlsx, sort_records_for_bibliography
+    from exports import build_docx, build_xlsx
 
     today = today or date.today()
     tg = Telegram(cfg.telegram_token, cfg.telegram_chats)
@@ -971,7 +981,7 @@ def run_list(cfg: Config, *, today: date | None = None) -> int:
         if kind == "wl":
             records = [r for r in records if r.get("wl_level")]
     ensure_owner_in_authors(records, cfg.my_scopus_id, cfg.my_orcid)
-    records = sort_records_for_bibliography(records)
+    records = newest_first(records)
 
     what = {"scopus": "в Scopus", "wl": "в журналах Белого списка", "": "в Scopus и в Белом списке"}[kind]
     if not records:

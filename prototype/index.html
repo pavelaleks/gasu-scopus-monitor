@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<title>Кабинет отдела науки</title>
+<meta name="claude:search" content="Кликабельный прототип сайта для отдела науки вуза: заявки на стимулирование за публикации по уровню Белого списка. Три роли: автор подаёт статью, отдел науки проверяет очередь и собирает представление, руководство смотрит сводку. Сотрудники и статьи вымышлены. Бирюзовая шапка, белые рабочие экраны.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&display=swap">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#fff,#0c1a1c);--ink:light-dark(#10282b,#e6f1f0);--mut:light-dark(#53696c,#9db4b5);
+--line:light-dark(#d5e0e0,#294145);--soft:light-dark(#edf6f5,#14282b);--top:light-dark(#075e66,#06383e);
+--act:light-dark(#075e66,#6fd0cf);--on:light-dark(#fff,#07282b);--hot:light-dark(#b23c0b,#ff9a62);--hotbg:light-dark(#ffeadd,#40220f);
+--l1:light-dark(#075e66,#8ce0dd);--l2:light-dark(#2f8f94,#4fb0b0);--l3:light-dark(#78babb,#34797c);--l4:light-dark(#bcdcdb,#23545a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Golos Text",system-ui,sans-serif;overflow-x:clip}
+h1{font-size:clamp(28px,4vw,38px);line-height:1.08;margin:0 0 8px;font-weight:700}
+h2{font-size:21px;line-height:1.25;margin:0 0 12px;font-weight:600}h3{font-size:17px;margin:0 0 6px;font-weight:600}
+p{margin:0 0 12px;max-width:68ch}.mut{color:var(--mut)}.sm{font-size:14px}.hot{color:var(--hot)}
+.wrap{max-width:1240px;margin:auto;padding-inline:max(16px,3vw)}
+header{background:var(--top);color:#fff}
+.bar{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;padding-block:14px}
+.brand{font-weight:700;font-size:18px;margin-right:auto}
+.brand small{display:block;font-weight:400;font-size:13px;color:#cfe7e6}
+.roles{display:flex;background:#0003;border-radius:10px;padding:4px;gap:2px}
+.roles button{background:none;color:#fff;border:0;padding:0 14px;min-height:44px;border-radius:7px}
+.roles button[aria-pressed=true]{background:#fff;color:#075e66}
+nav{display:flex;overflow-x:auto;gap:4px}
+nav a{flex:none;color:#fff;text-decoration:none;padding:11px 14px;min-height:44px;border-radius:8px 8px 0 0}
+nav a[aria-current]{background:var(--bg);color:var(--ink);font-weight:600}
+nav b{background:#ffcfae;color:#5b1e04;border-radius:9px;padding:1px 7px;font-size:13px;margin-left:5px}
+main{padding-block:28px 64px}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer;min-height:44px;border-radius:8px;border:1px solid var(--line);background:var(--bg);padding:8px 16px;font-weight:500}
+button:hover{border-color:var(--act)}button.pri{background:var(--act);color:var(--on);border-color:var(--act)}button:disabled{opacity:.45;cursor:default}
+button.lnk{border:0;background:none;color:var(--act);text-decoration:underline;padding:8px 0}
+:focus-visible{outline:3px solid #f08a4b;outline-offset:2px}
+input:not([type=checkbox]),select,textarea{width:100%;min-height:44px;padding:9px 12px;border:1px solid var(--mut);border-radius:8px;background:var(--bg);font-size:16px}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--act);flex:none;margin:2px 0 0}
+label{display:block;font-weight:500;margin-bottom:14px}label>input:not([type=checkbox]),label>select,label>textarea{margin-top:5px;font-weight:400}
+label.ck{display:flex;gap:10px;font-weight:400;padding-block:6px;margin:0}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.sp{justify-content:space-between}
+.head{margin-bottom:24px}.head select{width:auto;display:block}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:36px;align-items:start}
+@media(max-width:820px){.two{grid-template-columns:minmax(0,1fr)}}
+.item{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:14px 12px;font-weight:400;background:none}
+.item[aria-pressed=true]{background:var(--soft)}.item strong{font-weight:600;display:block}
+.pane{background:var(--soft);border-radius:14px;padding:clamp(16px,3vw,28px)}
+.bdg{display:inline-block;font-size:14px;font-weight:600;border-radius:6px;padding:2px 9px;white-space:nowrap}
+.L1{background:var(--l1);color:var(--on)}.L2{background:light-dark(#1f777c,#4fb0b0);color:var(--on)}.L3{background:light-dark(#a5d3d3,#34797c);color:light-dark(#0b2f33,#fff)}.L4{background:var(--l4);color:light-dark(#0b2f33,#fff)}.L0{border:1px solid var(--mut)}
+.st{font-size:14px;font-weight:600}.st.returned,.st.new{color:var(--hot)}.st.rejected{color:var(--mut)}
+.chk{list-style:none;padding:0;margin:18px 0}.chk li{display:grid;grid-template-columns:26px 1fr;padding-block:9px;border-top:1px solid var(--line)}
+.chk svg{width:18px;height:18px;margin-top:3px}
+.sum{font-size:34px;font-weight:700;line-height:1.1}
+.steps{display:flex;gap:4px;margin:10px 0 4px}.steps i{height:6px;flex:1;background:var(--line);border-radius:3px}.steps i.on{background:var(--act)}
+.card{padding:18px 0;border-top:1px solid var(--line)}
+.note{background:var(--hotbg);border-radius:8px;padding:10px 14px;margin:10px 0}
+table{width:100%;border-collapse:collapse;font-size:15px}th{text-align:left;font-weight:600;color:var(--mut);font-size:14px}th,td{padding:10px 10px 10px 0;border-bottom:1px solid var(--line);vertical-align:top}
+.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto}
+.sheet{background:#fff;color:#111;padding:clamp(18px,5vw,56px);border:1px solid var(--line);font:15px/1.45 "PT Serif","Times New Roman",serif;color-scheme:light}
+.sheet table{font-size:14px}.sheet th,.sheet td{border:1px solid #777;padding:6px 8px;color:#111}.sheet h2{text-align:center;font-size:18px}
+.figs{display:flex;flex-wrap:wrap;gap:20px 56px;margin:20px 0 32px}.figs div b{display:block;font-size:40px;line-height:1.1}
+.brow{display:grid;grid-template-columns:minmax(110px,230px) 1fr 44px;gap:12px;align-items:center;padding-block:7px}
+.brow span.b{display:flex;height:30px;gap:2px}.brow span.b i{border-radius:3px}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;margin-bottom:10px}.key i{display:inline-block;width:14px;height:14px;border-radius:3px;margin-right:6px;vertical-align:-2px}
+.sug{border:1px solid var(--mut);border-radius:8px;margin:-8px 0 14px;max-height:290px;overflow:auto}.sug:empty{display:none}
+#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 18px;border-radius:10px;display:flex;gap:16px;align-items:center;width:max-content;max-width:calc(100% - 32px);z-index:5}#toast[hidden]{display:none}#toast button{flex:none;background:none;color:inherit;border:0;text-decoration:underline;padding:0}
+footer{border-top:1px solid var(--line);padding-block:18px 40px}
+@media(max-width:600px){.roles{width:100%}.roles button{flex:1 1 auto;padding:0 6px;font-size:15px}.find{flex-wrap:wrap!important}table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0 3px 8em;text-align:left}.stack td::before{content:attr(data-l);float:left;width:7.5em;margin-left:-8em;color:var(--mut)}.stack td:empty{display:none}.brow{grid-template-columns:1fr 34px}.brow>:first-child{grid-column:1/-1;margin-bottom:-8px}}
+</style></head><body>
+<header><div class="wrap"><div class="bar"><div class="brand">Кабинет отдела науки<small>Прототип. Сотрудники, статьи и суммы вымышлены</small></div>
+<div class="roles" role="group" aria-label="Роль" id="roles"></div></div><nav id="nav" aria-label="Разделы"></nav></div></header>
+<main class="wrap" id="main"></main>
+<footer class="wrap sm mut row sp"><span>Уровни журналов настоящие: Белый список, выгрузка от 17.12.2026. <span id="wl">Загружаю полный список…</span></span><button class="lnk" data-a="reset">Вернуть исходные данные</button></footer>
+<div id="toast" role="status" hidden></div>
+<script>
+{
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
+const rub=n=>Math.round(n).toLocaleString('ru-RU')+' ₽';
+const today=()=>{const d=new Date();return [d.getFullYear(),d.getMonth()+1,d.getDate()].map(x=>String(x).padStart(2,'0')).join('-')};
+const dt=s=>s?s.split('-').reverse().join('.'):'';
+const nice=t=>t===t.toUpperCase()?t.toLowerCase().replace(/(^|[.:] )(\S)/g,(m,a,b)=>a+b.toUpperCase()).replace(/томск|сибирск(?=ого ф)|алтайского (?=гос)|(?<=урало-)алтай/gi,m=>m[0].toUpperCase()+m.slice(1)):t;
+
+// Журналы из Белого списка: [название, ISSN, уровни по годам, дата исключения, есть в Scopus]
+let J=[
+['УРАЛО-АЛТАЙСКИЕ ИССЛЕДОВАНИЯ',['20791003','25002902'],{2023:2,2025:1},'',1],
+['БОТАНИЧЕСКИЙ ЖУРНАЛ',['00068136','26586339'],{2023:3,2025:1},'',1],
+['ИЗВЕСТИЯ АЛТАЙСКОГО ГОСУДАРСТВЕННОГО УНИВЕРСИТЕТА',['15619443','15619451'],{2025:3,2026:2},'',0],
+['ЯЗЫК И КУЛЬТУРА',['19996195','23113235'],{2023:3,2025:3},'',0],
+['ВЕСТНИК ТОМСКОГО ГОСУДАРСТВЕННОГО УНИВЕРСИТЕТА. ФИЛОЛОГИЯ',['19986645','23105046'],{2023:2,2025:2},'',1],
+['СИБИРСКИЙ ФИЛОЛОГИЧЕСКИЙ ЖУРНАЛ',['18137083'],{2023:3,2025:2,2026:1},'',1],
+['АЛТАИСТИКА',['27826627'],{2025:4},'',0],
+['ЖУРНАЛ СИБИРСКОГО ФЕДЕРАЛЬНОГО УНИВЕРСИТЕТА. СЕРИЯ: БИОЛОГИЯ',['19971389','23135530'],{2023:4,2025:1},'',1]];
+let byIssn=new Map();const index=()=>{byIssn=new Map();for(const j of J)for(const i of j[1])if(!byIssn.has(i))byIssn.set(i,j)};index();
+
+const seed=()=>({v:1,role:'dept',me:1,sel:103,f:'new',q:'',batch:1,year:'2026',draft:{},
+rules:{sum:{1:60000,2:40000,3:25000,4:15000},split:'gasu',affil:true,by:'pub',from:2025},
+depts:['Кафедра биологии','Кафедра русского языка и литературы','Кафедра алтайской филологии','Кафедра истории'],
+people:[[1,'Иванова Анна Андреевна',0,1],[2,'Петров Сергей Ильич',0,1],[3,'Тадышева Айару Николаевна',2,1],[4,'Кузнецова Мария Павловна',1,1],[5,'Чендеков Амыр Борисович',2,0],[6,'Соколов Денис Олегович',3,1],[7,'Белова Ольга Викторовна',1,0],[8,'Орлов Игорь Петрович',3,1]].map(([id,name,d,o])=>({id,name,d,orcid:o?'0000-0000-0000-000'+id:''})),
+papers:[
+[1,'Редкие виды высокогорной флоры Северо-Восточного Алтая','00068136','2026-09-14',3,[1,2],1],
+[2,'Сезонная динамика травостоя субальпийских лугов','19971389','2026-06-30',4,[1],1],
+[3,'Глаголы движения в алтайском героическом эпосе','20791003','2026-09-30',2,[3,5],1],
+[4,'Мотив дороги в сибирской прозе 1970-х годов','18137083','2026-10-12',1,[4],1],
+[5,'Двуязычие в сельской школе: наблюдения учителей','19996195','2026-08-20',2,[7,3],0],
+[6,'Переселенческие сёла Горного Алтая в начале XX века','15619443','2026-07-05',1,[6],1],
+[7,'Лексика животноводства в говорах южного Алтая','27826627','2026-05-18',1,[5],1],
+[8,'Речевой портрет сказителя','19986645','2026-04-22',2,[4],1],
+[9,'Лишайники кедровых лесов: предварительный список','00068136','2025-11-28',2,[2],1],
+[10,'Архивные карты Чуйского тракта как источник','15619443','2026-03-15',2,[8,6],1],
+[11,'Имена рек в народной этимологии','20791003','2026-03-31',1,[3],1],
+[12,'Опыт краеведческой практики со студентами','','2026-10-02',1,[8],1,'Сборник материалов конференции'],
+[13,'Всхожесть семян родиолы при хранении','19971389','2026-12-08',3,[1,2],1]
+].map(([id,title,issn,date,total,gasu,affil,jt])=>({id,title,issn,date,total,gasu,affil:!!affil,jt:jt||'',doi:jt?'':'10.5555/demo.'+String(id).padStart(3,'0')})),
+apps:[
+[101,1,1,'new','2026-12-18'],[102,1,2,'new','2026-12-19'],[103,3,3,'new','2026-12-19'],[104,5,7,'new','2026-12-20'],[105,4,4,'new','2026-12-21'],[106,12,8,'new','2026-12-22'],
+[107,2,1,'returned','2026-12-10','Приложите PDF первой страницы: в метаданных другой порядок авторов.'],
+[108,6,6,'accepted','2026-12-08'],[109,7,5,'accepted','2026-12-09'],[110,3,5,'accepted','2026-12-14'],
+[111,8,4,'batch','2026-09-10'],[112,10,8,'batch','2026-09-11'],[113,10,6,'batch','2026-09-14'],[114,11,3,'paid','2026-05-20'],[115,9,2,'paid','2026-05-22']
+].map(([id,p,pid,st,at,note])=>({id,p,pid,st,at,note:note||'',batch:st==='batch'?1:st==='paid'?2:0,log:[[at,'Заявка подана']]})),
+batches:[{id:1,no:'2',name:'III квартал 2026 года',at:'2026-09-28'},{id:2,no:'1',name:'II квартал 2026 года',at:'2026-06-25'}]});
+
+let S;const KEY='science-office-proto-1';
+const init=()=>{S=seed();for(const a of S.apps)if(['accepted','batch','paid'].includes(a.st)){const c=calc(P(a.p));a.sum=c.sum;a.lvl=c.lvl}};
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch{}};
+const P=id=>S.papers.find(p=>p.id===id),M=id=>S.people.find(p=>p.id===id),short=n=>{const [a,b,c]=n.split(' ');return a+(b?'\u00a0'+b[0]+'.':'')+(c?'\u00a0'+c[0]+'.':'')};
+
+// Те же правила, что в whitelist.py: последний пересмотр не позже года публикации
+const level=(j,date,by)=>{if(!j)return 0;if(j[3]&&date>=j[3])return 0;const y=by==='now'?9999:Math.max(+date.slice(0,4),2023);
+ const r=Object.keys(j[2]).map(Number).filter(k=>k<=y).sort((a,b)=>b-a)[0];return r?j[2][r]:0};
+function calc(p){const R=S.rules,j=byIssn.get(p.issn),lvl=level(j,p.date,R.by),base=R.sum[lvl]||0,n=R.split==='gasu'?Math.max(1,p.gasu.length):R.split==='all'?Math.max(1,p.total):1;
+ const ok=(p.affil||!R.affil)&&+p.date.slice(0,4)>=R.from;return{j,lvl,base,n,sum:ok?Math.round(base/n):0}}
+const jname=p=>{const j=byIssn.get(p.issn);return j?nice(j[0]):p.jt||'Журнал не указан'};
+const norm=t=>t.toLowerCase().replace(/[^a-zа-яё0-9]+/g,' ').trim();
+const same=(a,b)=>a.id===b.id||(a.doi&&a.doi.toLowerCase()===b.doi.toLowerCase())||norm(a.title)===norm(b.title);
+const dup=a=>S.apps.find(b=>b.id!==a.id&&b.pid===a.pid&&b.st!=='rejected'&&same(P(a.p),P(b.p)));
+const ST={new:'На проверке',returned:'Нужны исправления',accepted:'Принята',batch:'В представлении',paid:'Выплачено',rejected:'Отклонена'};
+const lv=l=>`<span class="bdg L${l}">${l?'Уровень '+l:'Не в списке'}</span>`,st=a=>`<span class="st ${a.st}">${ST[a.st]}</span>`;
+const word=(n,a,b,c)=>n+' '+(n%10===1&&n%100!==11?a:n%10>1&&n%10<5&&(n%100<10||n%100>20)?b:c);
+const mark=ok=>ok?'<svg viewBox="0 0 18 18" role="img" aria-label="В порядке"><path d="M3 9.5 7.2 14 15 4.5" fill="none" stroke="var(--act)" stroke-width="2.6"/></svg>':'<svg viewBox="0 0 18 18" role="img" aria-label="Обратить внимание"><circle cx="9" cy="9" r="8.5" fill="var(--hot)"/><path d="M9 4v6M9 12.2v2" stroke="var(--bg)" stroke-width="2.2"/></svg>';
+function checks(p,a){const c=calc(p),R=S.rules,y=+p.date.slice(0,4),now=level(c.j,p.date,'now'),d=a&&dup(a),o=[];
+ o.push([c.lvl>0,c.lvl?`Журнал в Белом списке, уровень ${c.lvl}${now!==c.lvl?`. По последнему пересмотру уровень ${now}`:''}`:'Журнала нет в Белом списке на дату публикации']);
+ o.push([p.affil,p.affil?'Вуз указан в аффилиации автора':'В статье не найдена аффилиация с вузом',a&&!p.affil?'<button data-a="affil">Проверил по PDF, вуз указан</button>':'']);
+ o.push([y>=R.from,`Год публикации: ${y}${y<R.from?`. Правила принимают статьи с ${R.from} года`:''}`]);
+ if(a)o.push([!d,d?`Похоже на повтор заявки № ${d.id}`:'Повторных заявок нет']);
+ o.push([1,p.gasu.length>1?'Соавторы из вуза: '+p.gasu.filter(i=>i!==(a?a.pid:S.me)).map(i=>short(M(i).name)).join(', '):`Авторов всего ${p.total}, из вуза один`]);
+ o.push([1,c.j?.[4]?'Журнал есть в Scopus':'Журнала нет в Scopus, на выплату по Белому списку это не влияет']);return o}
+const chk=l=>`<ul class="chk">${l.map(([ok,t,x])=>`<li>${mark(ok)}<div>${esc(t)}${x?'<br>'+x:''}</div></li>`).join('')}</ul>`;
+const how=p=>{const c=calc(p);return !c.sum?'По действующим правилам выплаты нет':c.n>1?`${rub(c.base)} за уровень ${c.lvl}, делится на ${c.n}`:`${rub(c.base)} за уровень ${c.lvl}, без деления`};
+
+const NAV={author:[['my','Мои публикации'],['apply','Подать заявку']],dept:[['queue','Очередь'],['pack','Представления'],['staff','Сотрудники'],['rules','Правила выплат']],lead:[['summary','Сводка']]};
+const ROLE={author:'Автор',dept:'Отдел науки',lead:'Руководство'};
+let view='queue',jReady=false;
+
+const V={
+my(){const m=M(S.me),mine=S.apps.filter(a=>a.pid===S.me).sort((a,b)=>b.id-a.id),found=S.papers.filter(p=>p.gasu.includes(S.me)&&!S.apps.some(a=>a.pid===S.me&&a.p===p.id));
+ return `<div class="row sp head"><div><h1>Мои публикации</h1><span class="mut">${esc(m.name)}, ${esc(S.depts[m.d])}</span></div><label>Войти как<select id="me">${S.people.map(p=>`<option value="${p.id}" ${p.id===S.me?'selected':''}>${esc(short(p.name))}</option>`).join('')}</select></label></div>
+ ${found.length?`<section class="pane" style="margin-bottom:32px"><h2>Нашли ваши новые статьи</h2>${found.map(p=>`<div class="card row sp"><div style="flex:1 1 300px"><h3>${esc(p.title)}</h3><span class="mut">${esc(jname(p))}, ${dt(p.date)}</span> ${lv(calc(p).lvl)}</div><button class="pri" data-a="found" data-id="${p.id}">Подать заявку</button></div>`).join('')}</section>`:''}
+ <h2>Заявки</h2>${mine.map(a=>{const p=P(a.p),i={new:1,returned:1,accepted:2,batch:3,paid:4}[a.st]||0;return `<article class="card"><div class="row sp"><h3>${esc(p.title)}</h3>${st(a)}</div><div class="mut">${esc(jname(p))}, ${dt(p.date)}</div>
+ ${a.st!=='rejected'?`<div class="steps" role="img" aria-label="Этап ${i} из 4">${[1,2,3,4].map(k=>`<i class="${k<=i?'on':''}"></i>`).join('')}</div>`:''}
+ <div class="row sm">${lv(a.lvl??calc(p).lvl)}<span>${a.sum!=null?rub(a.sum):'Предварительно '+rub(calc(p).sum)}</span><span class="mut">Заявка № ${a.id} от ${dt(a.at)}</span></div>
+ ${a.note&&['returned','rejected'].includes(a.st)?`<div class="note"><b>Отдел науки:</b> ${esc(a.note)}</div>`:''}
+ ${a.st==='returned'?`<label>Ваш ответ<textarea id="reply${a.id}" rows="2"></textarea></label><button class="pri" data-a="resend" data-id="${a.id}">Отправить повторно</button>`:''}
+ ${a.st==='new'?`<button class="lnk" data-a="withdraw" data-id="${a.id}">Отозвать заявку</button>`:''}</article>`}).join('')||'<p>Заявок пока нет. Начните с DOI статьи.</p><a href="#apply">Подать заявку</a>'}`},
+
+apply(){const d=S.draft;return `<div class="head"><h1>Подать заявку</h1><p class="mut">Заявитель: ${esc(M(S.me).name)}</p></div><div class="two"><form id="form" autocomplete="off">
+ <label>DOI статьи<input id="doi" value="${esc(d.doi)}" placeholder="10.5555/demo.013"></label>
+ <div class="row" style="margin-bottom:8px"><button type="button" data-a="doi">Заполнить по DOI</button><button type="button" class="lnk" data-a="demo">Подставить пример</button></div><p id="doimsg" class="sm" role="status">${esc(d.msg||'DOI нет? Заполните поля ниже сами.')}</p>
+ <label>Название статьи<input id="title" value="${esc(d.title)}"></label>
+ <label>Журнал: название или ISSN<input id="jq" value="${esc(d.jq)}" placeholder="Например, вопросы философии"></label><div class="sug" id="sug"></div>
+ <label>Дата публикации<input id="date" type="date" value="${esc(d.date)}"></label>
+ <label>Всего авторов<input id="total" type="number" min="1" max="999" value="${esc(d.total||1)}"></label>
+ <fieldset style="border:0;padding:0;margin:0 0 14px"><legend style="font-weight:500">Соавторы из вуза</legend>${S.people.filter(p=>p.id!==S.me).map(p=>`<label class="ck"><input type="checkbox" class="co" id="co${p.id}" value="${p.id}" ${d.co?.includes(p.id)?'checked':''}>${esc(p.name)}</label>`).join('')}</fieldset>
+ <label class="ck"><input type="checkbox" id="affil" ${d.affil?'checked':''}>В статье у меня указан наш вуз</label>
+ <label style="margin-top:12px">PDF статьи<input type="file" id="pdf" accept="application/pdf"></label><p class="sm mut">В прототипе файл никуда не отправляется.</p>
+ </form><aside class="pane" id="verdict"></aside></div>`},
+
+queue(){const c=k=>S.apps.filter(a=>k==='all'||a.st===k).length;
+ return `<div class="row sp head"><div><h1>Очередь заявок</h1><span class="mut">Ждут решения: ${c('new')}</span></div></div><div class="two"><section><div class="row find" style="flex-wrap:nowrap;margin-bottom:12px"><input id="q" type="search" value="${esc(S.q)}" placeholder="Автор или статья" aria-label="Поиск"><select id="f" aria-label="Статус">${[['new','На проверке'],['returned','Возвращены'],['accepted','Приняты'],['batch','В представлении'],['paid','Выплачено'],['rejected','Отклонены'],['all','Все']].map(([k,t])=>`<option value="${k}" ${S.f===k?'selected':''}>${t} (${c(k)})</option>`).join('')}</select></div><div id="list"></div></section><section class="pane" id="detail"></section></div>`},
+
+pack(){const ac=S.apps.filter(a=>a.st==='accepted'),b=S.batches.find(b=>b.id===S.batch)||S.batches[0],it=b?S.apps.filter(a=>a.batch===b.id):[];
+ return `<h1>Представления</h1><p class="mut">Принятые заявки собираются в один документ на подпись.</p>
+ <section class="pane" style="margin:20px 0 36px"><h2>Готовы к включению: ${ac.length}</h2>${ac.length?`${ac.map(a=>`<label class="ck"><input type="checkbox" class="inc" value="${a.id}" checked><span style="flex:1">${esc(short(M(a.pid).name))}. ${esc(P(a.p).title)}</span><span class="n">${rub(a.sum)}</span></label>`).join('')}<div class="row" style="margin-top:14px"><input id="bname" value="IV квартал 2026 года" aria-label="Период" style="flex:1 1 220px;width:auto"><button class="pri" data-a="make">Сформировать представление</button></div>`:'<p>Примите заявки в очереди, и они появятся здесь.</p>'}</section>
+ ${b?`<div class="row sp" style="margin-bottom:14px"><select id="bsel" aria-label="Представление" style="flex:1 1 260px;width:auto">${S.batches.map(x=>`<option value="${x.id}" ${x===b?'selected':''}>№ ${esc(x.no)}, ${esc(x.name)}</option>`).join('')}</select>
+ <button data-a="word">Скачать Word</button><button data-a="csv">Таблица для Excel</button>${it.some(a=>a.st==='batch')?'<button data-a="paid">Отметить выплаченным</button><button class="lnk" data-a="undo-batch">Расформировать</button>':'<span class="st">Выплачено</span>'}</div>${sheet(b,it)}`:''}`},
+
+staff(){return `<h1>Сотрудники</h1><p class="mut">По ORCID система сама ищет новые статьи. Без него автор подаёт заявку вручную.</p><table class="stack" style="margin:20px 0 36px"><thead><tr><th>Сотрудник<th>Кафедра<th>ORCID<th class="n">Заявок<th class="n">Начислено</tr></thead><tbody>${S.people.map(p=>{const a=S.apps.filter(a=>a.pid===p.id);return `<tr><td data-l="Сотрудник"><b>${esc(p.name)}</b></td><td data-l="Кафедра">${esc(S.depts[p.d])}</td><td data-l="ORCID">${p.orcid?esc(p.orcid):`<button data-a="ask" data-id="${p.id}">${p.asked?'Запрос отправлен':'Запросить ORCID'}</button>`}</td><td data-l="Заявок" class="n">${a.length}</td><td data-l="Начислено" class="n">${rub(a.reduce((s,x)=>s+(x.st==='rejected'?0:x.sum||0),0))}</td></tr>`}).join('')}</tbody></table>
+ <section class="pane"><h2>Добавить сотрудника</h2><div class="two" style="gap:0 24px"><label>Фамилия, имя, отчество<input id="nname"></label><label>Кафедра<select id="ndept">${S.depts.map((d,i)=>`<option value="${i}">${esc(d)}</option>`).join('')}</select></label><label>ORCID, если есть<input id="norcid" placeholder="0000-0000-0000-0000"></label></div><button class="pri" data-a="addp">Добавить</button></section>`},
+
+rules(){const R=S.rules;return `<h1>Правила выплат</h1><p>Значения условные, их нужно заменить по вашему Положению. Изменения действуют на новые решения. Суммы уже принятых заявок не меняются.</p><div class="two" style="margin-top:24px"><section><h2>Выплата за статью</h2>${[1,2,3,4].map(l=>`<label>Уровень ${l}${l===1?' (высший)':''}, рублей<input type="number" min="0" step="1000" class="rs" id="rs${l}" data-l="${l}" value="${R.sum[l]}"></label>`).join('')}</section>
+ <section><h2>Условия</h2><label>Как делить между авторами<select id="split">${[['gasu','Поровну между авторами из вуза'],['all','Поровну между всеми авторами'],['no','Каждому полностью']].map(([k,t])=>`<option value="${k}" ${R.split===k?'selected':''}>${t}</option>`).join('')}</select></label>
+ <label>Какой уровень журнала брать<select id="by"><option value="pub" ${R.by==='pub'?'selected':''}>На год публикации</option><option value="now" ${R.by==='now'?'selected':''}>По последнему пересмотру</option></select></label>
+ <label>Принимать статьи начиная с года<input type="number" id="from" value="${R.from}" min="2020" max="2030"></label><label class="ck"><input type="checkbox" id="raff" ${R.affil?'checked':''}>Вуз обязательно указан в аффилиации</label>
+ <div class="pane" style="margin-top:20px" id="ex">${example()}</div></section></div>`},
+
+summary(){const ys=[...new Set(S.papers.map(p=>p.date.slice(0,4)))].sort().reverse(),ps=S.papers.filter(p=>S.year==='all'||p.date.startsWith(S.year)),lof=p=>level(byIssn.get(p.issn),p.date,'pub');
+ const by=S.depts.map((d,i)=>{const x=ps.filter(p=>p.gasu.some(g=>M(g).d===i));return{d,n:x.length,l:[1,2,3,4,0].map(l=>x.filter(p=>lof(p)===l).length)}}).sort((a,b)=>b.n-a.n),mx=Math.max(1,...by.map(b=>b.n));
+ const ids=new Set(ps.map(p=>p.id)),ap=S.apps.filter(a=>ids.has(a.p)),sum=s=>ap.filter(a=>s.includes(a.st)).reduce((t,a)=>t+a.sum,0),top=ps.filter(p=>[1,2].includes(lof(p))).length;
+ const col=['var(--l1)','var(--l2)','var(--l3)','var(--l4)','var(--mut)'];
+ return `<div class="row sp head"><h1>${ps.length?`${top} из ${word(ps.length,'статьи','статей','статей')} вышли в журналах 1 и 2 уровня`:'Статей за период нет'}</h1><label>Год<select id="year">${[...ys,'all'].map(y=>`<option value="${y}" ${S.year===y?'selected':''}>${y==='all'?'Все годы':y}</option>`).join('')}</select></label></div>
+ <div class="figs"><div><b>${rub(sum(['paid']))}</b>выплачено</div><div><b>${rub(sum(['accepted','batch']))}</b>принято, ждёт выплаты</div><div><b>${ap.filter(a=>a.st==='new').length}</b>заявок на проверке</div></div>
+ <h2>Статьи по кафедрам</h2><div class="key">${['Уровень 1','Уровень 2','Уровень 3','Уровень 4','Не в списке'].map((t,i)=>`<span><i style="background:${col[i]}"></i>${t}</span>`).join('')}</div>${by.map(b=>`<div class="brow"><span>${esc(b.d)}</span><span class="b" role="img" aria-label="${b.l.map((n,i)=>(i<4?'уровень '+(i+1):'не в списке')+': '+n).join(', ')}">${b.l.map((n,i)=>n?`<i style="width:${n/mx*100}%;background:${col[i]}"></i>`:'').join('')}</span><b class="n">${b.n}</b></div>`).join('')}<p class="sm mut">Статья соавторов с разных кафедр учтена у каждой кафедры.</p>
+ <h2 style="margin-top:36px">Все статьи</h2><table class="stack"><thead><tr><th>Статья<th>Авторы из вуза<th>Журнал<th>Уровень</tr></thead><tbody>${[...ps].sort((a,b)=>b.date.localeCompare(a.date)).map(p=>`<tr><td data-l="Статья">${esc(p.title)}</td><td data-l="Авторы">${esc(p.gasu.map(g=>short(M(g).name)).join(', '))}</td><td data-l="Журнал">${esc(jname(p))}</td><td data-l="Уровень">${lv(lof(p))}</td></tr>`).join('')}</tbody></table>`}
+};
+const example=()=>{const p=P(1),c=calc(p);return `<h3>Пример расчёта</h3><p>«${esc(p.title)}», уровень ${c.lvl}. Авторов ${p.total}, из вуза ${p.gasu.length}.</p><div class="sum">${rub(c.sum)}</div><span class="mut">каждому автору из вуза</span>`};
+const head=['№','ФИО','Кафедра','Статья и журнал','Уровень','Сумма, ₽'],rows=it=>it.map((a,i)=>{const p=P(a.p),m=M(a.pid);return[i+1,m.name,S.depts[m.d],`${p.title} // ${jname(p)}. ${p.date.slice(0,4)}.${p.doi?' DOI: '+p.doi:''}`,a.lvl||'нет',a.sum]});
+const tot=it=>it.reduce((s,a)=>s+a.sum,0);
+const intro=b=>`Прошу установить стимулирующие выплаты за публикации в журналах Белого списка за период: ${b.name}.`;
+const sheet=(b,it)=>`<div class="sheet"><p style="text-align:right;max-width:none">Ректору<br>____________________</p><h2>Представление № ${esc(b.no)} от ${dt(b.at)}</h2><p style="max-width:none">${esc(intro(b))}</p><div class="scroll"><table><thead><tr>${head.map(h=>`<th>${h}`).join('')}</tr></thead><tbody>${rows(it).map(r=>`<tr>${r.map((c,i)=>`<td ${i===5?'class="n"':''}>${esc(i===5?c.toLocaleString('ru-RU'):c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div><p style="margin-top:14px"><b>Итого: ${rub(tot(it))}</b></p><p style="margin-top:28px;max-width:none">Начальник отдела науки ____________________ / ____________________ /</p><p style="max-width:none">Проректор по науке ____________________ / ____________________ /</p><p class="sm">Образец, данные вымышлены</p></div>`;
+
+function list(){const q=norm(S.q),l=S.apps.filter(a=>(S.f==='all'||a.st===S.f)&&norm(M(a.pid).name+' '+P(a.p).title).includes(q));
+ if(!l.some(a=>a.id===S.sel))S.sel=l[0]?.id||0;
+ $('#list').innerHTML=l.map(a=>{const p=P(a.p),bad=a.st==='new'&&checks(p,a).filter(c=>!c[0]).length;return `<button class="item" data-a="sel" data-id="${a.id}" aria-pressed="${a.id===S.sel}"><span class="row sp"><strong>${esc(short(M(a.pid).name))}</strong>${lv(a.lvl??calc(p).lvl)}</span>${esc(p.title)}<span class="row sp sm"><span class="mut">${dt(a.at)}</span>${a.st==='new'?(bad?`<span class="hot">${word(bad,'замечание','замечания','замечаний')}</span>`:'<span class="mut">Без замечаний</span>'):st(a)}</span></button>`}).join('')||'<p class="mut">Здесь пусто. Выберите другой статус или измените поиск.</p>';detail()}
+function detail(){const a=S.apps.find(a=>a.id===S.sel),e=$('#detail');if(!a){e.innerHTML='<h2>Заявка не выбрана</h2><p>Выберите заявку из списка.</p>';return}
+ const p=P(a.p),m=M(a.pid),c=calc(p),sum=a.sum??c.sum;
+ e.innerHTML=`<div class="row sp sm"><span class="mut">Заявка № ${a.id} от ${dt(a.at)}</span>${st(a)}</div><h2 style="margin-top:8px">${esc(p.title)}</h2><p>${esc(m.name)}, ${esc(S.depts[m.d])}<br><span class="mut">${esc(jname(p))}, ${dt(p.date)}${p.doi?'<br>DOI '+esc(p.doi):''}</span></p>
+ <div class="sum">${rub(sum)}</div><span class="mut sm">${a.sum!=null?'Сумма зафиксирована при решении':esc(how(p))}</span>${chk(checks(p,a))}
+ ${a.st==='new'?`<label>Комментарий автору<textarea id="note" rows="2" placeholder="Нужен, если возвращаете или отклоняете"></textarea></label><p id="nerr" class="hot" role="alert" hidden>Напишите автору причину.</p><div class="row"><button class="pri" data-a="accept" ${sum?'':'disabled'}>Принять</button><button data-a="return">Вернуть</button><button data-a="reject">Отклонить</button></div>${sum?'':'<p class="sm mut" style="margin-top:8px">Принять нельзя: по правилам сумма равна нулю.</p>'}`:['accepted','returned','rejected'].includes(a.st)?'<button data-a="reopen">Вернуть на проверку</button>':''}
+ <h3 style="margin-top:22px">История</h3>${a.log.map(([d,t])=>`<div class="sm"><span class="mut">${dt(d)}</span> ${esc(t)}</div>`).join('')}`}
+
+const draftPaper=()=>{const d=S.draft;return{id:0,title:d.title||'',issn:d.issn||'',jt:d.jq||'',date:d.date||today(),total:Math.max(+d.total||1,1+(d.co?.length||0)),gasu:[S.me,...(d.co||[])],affil:!!d.affil,doi:(d.doi||'').trim()}};
+function verdict(){const d=S.draft,p=draftPaper(),e=$('#verdict');if(!e)return;
+ if(!d.jq){e.innerHTML='<h2>Проверка до отправки</h2><p>Укажите DOI или журнал. Здесь появятся уровень, замечания и предварительная сумма.</p>';return}
+ const c=calc(p),du=S.apps.find(a=>a.pid===S.me&&a.st!=='rejected'&&p.title&&same(p,P(a.p))),l=checks(p);if(du)l.unshift([0,`Вы уже подали эту статью: заявка № ${du.id}`]);
+ const miss=[!d.title?.trim()&&'название',!d.date&&'дату публикации'].filter(Boolean);
+ e.innerHTML=`<h2>${esc(jname(p))}</h2>${lv(c.lvl)}<div class="sum" style="margin-top:14px">${rub(c.sum)}</div><span class="mut sm">Предварительно. ${esc(how(p))}</span>${chk(l)}<button class="pri" data-a="send" ${du||miss.length?'disabled':''}>Отправить в отдел науки</button>${miss.length?`<p class="sm mut" style="margin-top:8px">Укажите ${miss.join(' и ')}.</p>`:''}`}
+function readForm(){const d=S.draft;for(const k of['doi','title','date','total'])d[k]=$('#'+k).value;d.affil=$('#affil').checked;d.co=[...document.querySelectorAll('.co:checked')].map(x=>+x.value);save();verdict()}
+function suggest(){const q=norm($('#jq').value),raw=$('#jq').value.replace(/[^0-9xX]/g,'').toUpperCase();S.draft.jq=$('#jq').value;S.draft.issn='';
+ let r=[];if(raw.length===8&&byIssn.has(raw))r=[byIssn.get(raw)];else if(q.length>2){const w=q.split(' ');for(const j of J){const t=norm(j[0]);if(w.every(x=>t.includes(x)))r.push(j)}r.sort((a,b)=>norm(b[0]).startsWith(q)-norm(a[0]).startsWith(q)||a[0].length-b[0].length);r=r.slice(0,8)}
+ $('#sug').innerHTML=r.map(j=>`<button type="button" class="item" data-a="pickj" data-id="${j[1][0]}">${esc(nice(j[0]))} <span class="mut sm">${j[1][0].slice(0,4)}-${j[1][0].slice(4)}</span></button>`).join('')||(q.length>2?`<p class="sm mut" style="padding:12px;margin:0">${jReady?'В Белом списке не найдено':'Полный список ещё не загружен'}</p>`:'');save();verdict()}
+function fill(p){S.draft={doi:p.doi,title:p.title,jq:jname(p),issn:p.issn,date:p.date,total:p.total,co:p.gasu.filter(i=>i!==S.me),affil:p.affil,msg:'Данные статьи найдены. Проверьте их справа и отправьте.'}}
+
+function draw(){document.title='Кабинет отдела науки';
+ $('#roles').innerHTML=Object.entries(ROLE).map(([k,t])=>`<button data-a="role" data-id="${k}" aria-pressed="${S.role===k}">${t}</button>`).join('');
+ const n={queue:S.apps.filter(a=>a.st==='new').length,pack:S.apps.filter(a=>a.st==='accepted').length,my:S.apps.filter(a=>a.pid===S.me&&a.st==='returned').length};
+ $('#nav').innerHTML=NAV[S.role].map(([k,t])=>`<a href="#${k}" ${k===view?'aria-current="page"':''}>${t}${n[k]?`<b>${n[k]}</b>`:''}</a>`).join('');
+ $('#main').innerHTML=V[view]();if(view==='queue')list();if(view==='apply')verdict();save()}
+function route(){const h=location.hash.slice(1),r=Object.keys(NAV).find(r=>NAV[r].some(x=>x[0]===h));if(r){S.role=r;view=h}else view=NAV[S.role][0][0];draw()}
+const go=h=>{if(location.hash==='#'+h)route();else location.hash=h};
+let tm,back,stay=0;function toast(t,undo){back=undo;const e=$('#toast');e.innerHTML=`<span>${esc(t)}</span>${undo?'<button data-a="undo">Отменить</button>':''}`;e.hidden=false;clearTimeout(tm);tm=setTimeout(()=>e.hidden=true,8000)}
+const act=(t,f)=>{const b=JSON.stringify(S);f();draw();toast(t,b)};
+async function dl(filename,make){try{const d=await window.claude?.use?.('downloads');if(!d)return toast('Скачивание здесь недоступно. Документ показан ниже.');await d.save({filename,data:await make()});toast('Файл готов')}catch(e){toast(e?.code==='declined'?'Скачивание отменено':'Не удалось скачать. Попробуйте ещё раз.')}}
+const lib=()=>window.docx?Promise.resolve():new Promise((ok,no)=>{const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js';s.onload=ok;s.onerror=no;document.head.append(s)});
+async function wordFile(b,it){await lib();const D=window.docx,T=(t,o={})=>new D.Paragraph({alignment:o.al,spacing:{after:o.af??160},children:[new D.TextRun({text:String(t),bold:o.b,size:o.s||24,font:'Times New Roman'})]});
+ const W=[500,2300,2200,5900,1100,1500],row=(r,b)=>new D.TableRow({tableHeader:b,cantSplit:true,children:r.map((c,i)=>new D.TableCell({width:{size:W[i],type:'dxa'},margins:{left:80,right:80,top:50,bottom:50},children:[T(i===5&&!b?c.toLocaleString('ru-RU'):c,{b,s:20,af:0,al:i===5?'right':undefined})]}))});
+ return D.Packer.toBlob(new D.Document({sections:[{properties:{page:{size:{width:11906,height:16838,orientation:'landscape'},margin:{top:1134,bottom:850,left:1701,right:850}}},children:[T('Ректору',{al:'right',af:0}),T('____________________',{al:'right'}),T(`Представление № ${b.no} от ${dt(b.at)}`,{al:'center',b:true,s:28}),T(intro(b)),new D.Table({columnWidths:W,width:{size:13500,type:'dxa'},rows:[row(head,true),...rows(it).map(r=>row(r))]}),T(''),T('Итого: '+rub(tot(it)),{b:true}),T(''),T('Начальник отдела науки ____________________ / ____________________ /'),T('Проректор по науке ____________________ / ____________________ /'),T('Образец, данные вымышлены',{s:18})]}]}))}
+
+const A={
+role(id){S.role=id;go(NAV[id][0][0])},
+sel(id){S.sel=+id;list();save();if(innerWidth<=820)$('#detail').scrollIntoView()},
+affil(){act('Аффилиация подтверждена',()=>{const a=cur();P(a.p).affil=true;a.log.push([today(),'Отдел подтвердил аффилиацию по PDF'])})},
+accept(){decide('accepted','Заявка принята')},return(){decide('returned','Заявка возвращена автору')},reject(){decide('rejected','Заявка отклонена')},
+reopen(){act('Заявка снова на проверке',()=>{const a=cur();a.st='new';delete a.sum;delete a.lvl;a.log.push([today(),'Возвращена на проверку']);S.f='new'})},
+withdraw(id){act('Заявка отозвана',()=>{S.apps=S.apps.filter(a=>a.id!==+id)})},
+resend(id){const t=$('#reply'+id).value.trim();act('Заявка отправлена повторно',()=>{const a=S.apps.find(a=>a.id===+id);a.st='new';a.log.push([today(),'Автор отправил повторно'+(t?': '+t:'')])})},
+found(id){fill(P(+id));go('apply')},
+demo(){$('#doi').value='10.5555/demo.013';A.doi()},
+doi(){const q=$('#doi').value.trim().replace(/^https?:\/\/(dx\.)?doi\.org\//i,'').toLowerCase(),p=q&&S.papers.find(p=>p.doi.toLowerCase()===q);
+ if(p){fill(p);if(!p.gasu.includes(S.me)){S.draft.affil=false;S.draft.msg='Статья найдена, но вас нет среди её авторов в базе. Проверьте DOI.'}draw()}else{readForm();S.draft.msg=q?'Прототип знает только примеры 10.5555/demo.001–013. Рабочий сайт найдёт DOI в Crossref. Пока заполните поля сами.':'Введите DOI.';$('#doimsg').textContent=S.draft.msg;save()}},
+pickj(id){const j=byIssn.get(id);S.draft.issn=id;S.draft.jq=$('#jq').value=nice(j[0]);$('#sug').innerHTML='';save();verdict()},
+send(){readForm();const d=draftPaper();act('Заявка отправлена в отдел науки',()=>{let p=S.papers.find(p=>same(p,d));if(!p){p={...d,id:Math.max(...S.papers.map(p=>p.id))+1};S.papers.push(p)}else if(!p.gasu.includes(S.me))p.gasu.push(S.me);
+ const id=Math.max(...S.apps.map(a=>a.id))+1;S.apps.push({id,p:p.id,pid:S.me,st:'new',at:today(),note:'',batch:0,log:[[today(),'Заявка подана']]});S.draft={}});stay=1;go('my')},
+make(){const ids=[...document.querySelectorAll('.inc:checked')].map(x=>+x.value),name=$('#bname').value.trim();if(!ids.length||!name)return toast('Выберите заявки и укажите период');act('Представление сформировано',()=>{const id=Math.max(0,...S.batches.map(b=>b.id))+1;S.batches.unshift({id,no:String(id),name,at:today()});S.batch=id;for(const a of S.apps)if(ids.includes(a.id)){a.st='batch';a.batch=id;a.log.push([today(),'Включена в представление № '+id])}})},
+paid(){act('Выплата отмечена',()=>{for(const a of items())if(a.st==='batch'){a.st='paid';a.log.push([today(),'Выплачено'])}})},
+'undo-batch'(){act('Представление расформировано',()=>{for(const a of items()){a.st='accepted';a.batch=0;a.log.push([today(),'Исключена из представления'])}S.batches=S.batches.filter(b=>b.id!==bat().id)})},
+word(){const b=bat(),i=items();dl(`Представление ${b.no}.docx`,()=>wordFile(b,i))},
+csv(){const b=bat(),i=items();dl(`Представление ${b.no}.csv`,()=>new Blob(['\ufeff'+[head,...rows(i)].map(r=>r.map(c=>`"${String(c).replace(/"/g,'""').replace(/^[=+@-]/,"'$&")}"`).join(';')).join('\r\n')],{type:'text/csv'}))},
+ask(id){act('Запрос отмечен. Рабочий сайт отправит письмо.',()=>{M(+id).asked=true})},
+addp(){const n=$('#nname').value.trim().replace(/\s+/g,' '),o=$('#norcid').value.trim();if(n.split(' ').length<2)return toast('Укажите фамилию и имя');if(o&&!/^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$/i.test(o))return toast('ORCID должен быть вида 0000-0000-0000-0000');const d=+$('#ndept').value;act('Сотрудник добавлен',()=>S.people.push({id:Math.max(...S.people.map(p=>p.id))+1,name:n,d,orcid:o}))},
+undo(){S=JSON.parse(back);$('#toast').hidden=true;draw()},
+reset(){const b=JSON.stringify(S);init();stay=location.hash==='#queue'?0:1;go('queue');toast('Исходные данные восстановлены',b)}
+};
+const cur=()=>S.apps.find(a=>a.id===S.sel),bat=()=>S.batches.find(b=>b.id===S.batch)||S.batches[0],items=()=>S.apps.filter(a=>a.batch===bat().id);
+function decide(s,t){const n=$('#note').value.trim();if(s!=='accepted'&&!n){$('#nerr').hidden=false;$('#note').focus();return}act(t,()=>{const a=cur();a.st=s;a.note=n;if(s==='accepted'){const c=calc(P(a.p));a.sum=c.sum;a.lvl=c.lvl}a.log.push([today(),ST[s]+(n?': '+n:'')])})}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b&&!b.disabled)A[b.dataset.a](b.dataset.id)});
+document.addEventListener('submit',e=>e.preventDefault());
+document.addEventListener('input',e=>{const t=e.target,i=t.id;if(i==='q'){S.q=t.value;list();save()}else if(i==='jq')suggest();else if(t.closest('#form'))readForm();
+ else if(t.className==='rs'){S.rules.sum[t.dataset.l]=Math.max(0,+t.value||0);$('#ex').innerHTML=example();save()}});
+document.addEventListener('change',e=>{const t=e.target,i=t.id,R=S.rules;if(i==='f'){S.f=t.value;list();save()}else if(i==='me'){S.me=+t.value;S.draft={};draw()}else if(i==='year'){S.year=t.value;draw()}else if(i==='bsel'){S.batch=+t.value;draw()}
+ else if(['split','by','from','raff'].includes(i)){if(i==='raff')R.affil=t.checked;else R[i]=i==='from'?+t.value:t.value;$('#ex').innerHTML=example();save()}});
+addEventListener('hashchange',()=>{if(!stay)$('#toast').hidden=true;stay=0;route();scrollTo(0,0)});
+try{S=JSON.parse(localStorage.getItem(KEY))}catch{}if(S?.v!==1)init();route();
+fetch('journals.json').then(r=>{if(!r.ok)throw 0;return r.json()}).then(l=>{J=l;index();jReady=true;$('#wl').textContent=`В поиске ${l.length.toLocaleString('ru-RU')} журналов.`;if(view==='apply'){if($('#jq').value&&!S.draft.issn)suggest();else verdict()}}).catch(()=>{$('#wl').textContent='Полный список не загрузился, доступны только журналы из примеров.'});
+}
+</script></body></html>
